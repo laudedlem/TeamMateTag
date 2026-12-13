@@ -3618,6 +3618,9 @@ function renderMoveFeedback(m, g) {
       return `<span class="bad">${name}${ambig} Was Never a TeamMate of ${escapeHtml(prev)}.</span>`;
     }
     case 'blocked_by_burned': {
+      if (m.powerup_label) {
+        return `<span class="bad">${name}${ambig} qualifies for ${escapeHtml(m.powerup_label)}, but all eligible team-seasons have already been used three times. Pick another player.</span>`;
+      }
       const prev = g.chain[g.chain.length - 1].name;
       const allShared = m.shared_seasons.map((s) => `${s.team_name} ${seasonText(s)}`).join(', ');
       const out = m.burned_seasons.map((s) => `${s.team_name} ${seasonText(s)}`).join(', ');

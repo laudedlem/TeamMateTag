@@ -15,7 +15,7 @@ decision needs context.
   `https://teammatetag.vercel.app`.
 - Repo is `https://github.com/laudedlem/TeamMateTag`; local folder is
   `C:\Users\laude\Desktop\base2nerdle`; active branch is `main`.
-- Current display version is `0.6.40`. Playoff powerups distinguish a missing
+- Current display version is `0.6.41`. Playoff powerups distinguish a missing
   franchise connection from a burned team-season. NBA/NHL and NFL refresh
   career stats by applying changes to the published season totals.
   Verify the production footer after each deployment.
