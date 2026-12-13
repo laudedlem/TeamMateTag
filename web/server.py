@@ -77,7 +77,7 @@ SUPABASE_ANON_KEY = os.environ.get("SUPABASE_ANON_KEY")
 SUPABASE_SERVICE_ROLE_KEY = os.environ.get("SUPABASE_SERVICE_ROLE_KEY")
 PUBLIC_APP_URL = os.environ.get("PUBLIC_APP_URL")
 
-APP_VERSION = "0.6.39"
+APP_VERSION = "0.6.40"
 FRIEND_CHALLENGE_TTL_SECONDS = 30
 INTERNAL_AUTH_EMAIL_DOMAIN = "auth.teammatetag.com"
 HEADSHOT_AUDIT_TOKEN = os.environ.get("HEADSHOT_AUDIT_TOKEN", "")
@@ -5309,7 +5309,7 @@ def _local_po_traits(conn: sqlite3.Connection, sport: str, player_id: str) -> di
              LEFT JOIN sport_player_traits pt ON pt.sport_id=p.sport_id AND pt.player_id=p.player_id
              LEFT JOIN sport_player_season_traits st ON st.sport_id=p.sport_id AND st.player_id=p.player_id
             WHERE p.sport_id=? AND p.player_id=?
-            GROUP BY p.primary_pos, s.career_games, pt.career_games, pt.career_points,
+            GROUP BY p.sport_id, p.primary_pos, s.career_games, pt.career_games, pt.career_points,
                      pt.career_goals, pt.career_assists, pt.career_touchdowns,
                      pt.passing_touchdowns, pt.rushing_touchdowns,
                      pt.receiving_touchdowns, pt.career_sacks,
