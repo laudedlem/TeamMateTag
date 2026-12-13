@@ -26,6 +26,8 @@ def main() -> int:
     puzzle_day = args.date or datetime.now(CENTRAL_TIME).date()
 
     through = args.through or puzzle_day + timedelta(days=1)
+    if through < puzzle_day:
+        parser.error("--through must be on or after --date")
     missing = []
     while puzzle_day <= through:
         with db() as conn:

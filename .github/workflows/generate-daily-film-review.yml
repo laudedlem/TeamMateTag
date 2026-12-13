@@ -7,6 +7,10 @@ on:
         description: Central calendar date, YYYY-MM-DD. Leave blank for today.
         required: false
         type: string
+      through_date:
+        description: Optional final Central calendar date for an archive backfill.
+        required: false
+        type: string
   schedule:
     # 01:10 CDT / 00:10 CST. Run outside the visitor request path and after
     # the Central-day rollover, with enough time for both football units.
@@ -32,9 +36,15 @@ jobs:
 
       - name: Build compact daily puzzles
         shell: bash
+        env:
+          FILM_START_DATE: ${{ inputs.puzzle_date }}
+          FILM_THROUGH_DATE: ${{ inputs.through_date }}
         run: |
           args=()
-          if [[ -n "${{ inputs.puzzle_date }}" ]]; then
-            args+=(--date "${{ inputs.puzzle_date }}")
+          if [[ -n "$FILM_START_DATE" ]]; then
+            args+=(--date "$FILM_START_DATE")
+          fi
+          if [[ -n "$FILM_THROUGH_DATE" ]]; then
+            args+=(--through "$FILM_THROUGH_DATE")
           fi
           python scripts/generate_daily_film_review.py "${args[@]}"
