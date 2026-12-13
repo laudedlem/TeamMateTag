@@ -543,6 +543,12 @@ def _packed_film_neighbors(conn, sport: str, player_id: str, first_year: int) ->
              JOIN compact_team_keys team ON team.team_key=(edge.code & 4294967295)
              JOIN sport_players p ON p.sport_id=other.scope AND p.player_id=other.player_id
             WHERE seed.scope=? AND seed.player_id=? AND team.season>=?
+              AND NOT EXISTS (
+                  SELECT 1 FROM sport_teammate_exclusions e
+                   WHERE e.sport_id=seed.scope AND e.team_id=team.team_id AND e.season=team.season
+                     AND ((e.player_a_id=seed.player_id AND e.player_b_id=other.player_id)
+                       OR (e.player_a_id=other.player_id AND e.player_b_id=seed.player_id))
+              )
               AND NOT (seed.scope='football' AND team.season>=2025
                        AND p.debut_year IS NOT NULL AND p.debut_year<=team.season-4
                        AND NOT EXISTS (
