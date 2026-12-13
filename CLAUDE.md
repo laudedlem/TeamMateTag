@@ -15,7 +15,7 @@ decision needs context.
   `https://teammatetag.vercel.app`.
 - Repo is `https://github.com/laudedlem/TeamMateTag`; local folder is
   `C:\Users\laude\Desktop\base2nerdle`; active branch is `main`.
-- Current display version is `0.6.42`. A normal Playoffs teammate play still
+- Current display version is `0.6.43`. A normal Playoffs teammate play still
   uses its real team-season strikes after activating a Powerup. A qualified
   non-teammate sharing a franchise is an escape: no strike or Win Condition
   progress, and the chain shows the franchises and qualification. NBA/NHL and NFL refresh
@@ -30,9 +30,8 @@ decision needs context.
 
 ### Replacement Supabase production state, 2026-09-19
 
-- Production uses the clean replacement project, `TeamMateTag Runtime`
-  (`olqfbeqxwtxbcjqvyivu`). Keep the old full project untouched until the new
-  project has remained healthy through continued playtesting.
+- Production uses `TeamMateTag Runtime` (`olqfbeqxwtxbcjqvyivu`).
+  The owner deleted the retired Supabase project in December 2026.
 - Its runtime graph uses one packed exact-adjacency row per player instead of
   the former indexed reverse proof matrix. It is about `191 MB`, below the
   `350 MiB` hard publisher ceiling. Raw boxscores and
@@ -48,11 +47,13 @@ decision needs context.
 - Data API is intentionally disabled because the Flask app uses direct pooled
   Postgres connections. `db/postgrest_disabled_data_api_workaround.sql` gives
   PostgREST an empty schema to stop its disabled-API placeholder-schema error.
-- Vercel and GitHub Actions use the replacement project. Live publishers are
-  staggered daily: MLB 05:15, NHL 05:30, NBA 05:45, and NFL 06:00 Central
-  during daylight time, shifting one hour earlier during standard time. Daily
-  NFL polling covers Thursday, Sunday, Monday, and unusual game days as soon
-  as nflverse publishes snap counts.
+- Vercel and GitHub Actions use the replacement project. Live publishers run
+  once daily and are staggered in UTC: MLB 10:15, NHL 11:27, NBA 12:37,
+  and NFL 13:47. NFL waits for nflverse to publish snap counts. Raw game
+  inputs, including the NFL counting-stat CSV, stay in the build workspace's
+  ignored `raw/` folder. Supabase receives season rollups and packed proofs.
+  After a scheduler change, verify a successful `schedule` run; a successful
+  manual dispatch does not prove the timer fired.
 
 ### Product shape
 

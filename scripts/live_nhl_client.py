@@ -17,7 +17,7 @@ SPORT_ID = "hockey"
 SOURCE = "nhl_web_api_game_log"
 API = "https://api-web.nhle.com/v1"
 EASTERN = ZoneInfo("America/New_York")
-FINAL_STATES = {"OFF"}
+FINAL_STATES = {"OFF", "FINAL"}
 SESSION = requests.Session()
 SESSION.mount("https://", HTTPAdapter(max_retries=Retry(
     total=4, backoff_factor=2, status_forcelist=(429, 500, 502, 503, 504),
@@ -149,6 +149,7 @@ def fetch_game_rows(game: dict[str, Any]) -> GameRows:
         tid = team.get("abbrev")
         team_name = full_team_name(team)
         side_stats = stats.get(side) or {}
+        prior_count = len(rows)
         for group in ("forwards", "defense", "goalies"):
             for player in side_stats.get(group, []) or []:
                 if toi_seconds(player.get("toi")) <= 0:
@@ -172,4 +173,6 @@ def fetch_game_rows(game: dict[str, Any]) -> GameRows:
                         points=points,
                     )
                 )
+        if not tid or len(rows) == prior_count:
+            raise RuntimeError(f"NHL game {game_id} has no played box-score rows for {side}")
     return GameRows(game_id=game_id, game_date=game_date, season=season, status=status, rows=rows)

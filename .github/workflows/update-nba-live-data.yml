@@ -14,7 +14,7 @@ on:
         type: boolean
   schedule:
     # A full hour after NHL; offseason runs are no-ops.
-    - cron: "15 12 * * *"
+    - cron: "37 12 * * *"
 
 jobs:
   update-nba-compact-live-data:

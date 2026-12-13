@@ -10,14 +10,12 @@ from __future__ import annotations
 import argparse
 import csv
 import datetime as dt
-import io
 import os
 import sqlite3
 import sys
 from pathlib import Path
 from collections import defaultdict
 from urllib.error import HTTPError
-from urllib.request import urlopen
 
 try:
     import psycopg
@@ -35,7 +33,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
 
 from build_nfl_compact_runtime import first_name, last_name, nfl_team, normalize  # noqa: E402
-from build_nfl_snap_teammates import main as build_snap_source  # noqa: E402
+from build_nfl_snap_teammates import download, main as build_snap_source  # noqa: E402
 from compact_adjacency import replace_live_season_proofs, uses_compact_adjacency  # noqa: E402
 from runtime_database_guard import enforce_runtime_database_limit  # noqa: E402
 
@@ -309,8 +307,10 @@ def copy_rows(cur: "psycopg.Cursor", sql: str, rows: list[tuple], page_size: int
 
 
 def nfl_season_stats(season: int) -> list[tuple]:
-    with urlopen(STATS_URL.format(season=season), timeout=60) as response:
-        rows = csv.DictReader(io.TextIOWrapper(response, encoding="utf-8-sig", newline=""))
+    path = ROOT / "raw" / "nfl" / "stats_player" / f"stats_player_reg_{season}.csv"
+    download(STATS_URL.format(season=season), path, refresh=True)
+    with path.open(encoding="utf-8-sig", newline="") as handle:
+        rows = csv.DictReader(handle)
 
         def number(row: dict, key: str) -> float:
             return float(row.get(key) or 0)

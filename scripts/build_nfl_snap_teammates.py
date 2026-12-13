@@ -12,8 +12,10 @@ import csv
 import io
 import sqlite3
 import sys
+from time import sleep
 from collections import Counter
 from pathlib import Path
+from urllib.error import HTTPError
 from urllib.request import urlopen
 
 
@@ -86,8 +88,25 @@ def download(url: str, destination: Path, refresh: bool = False) -> None:
     destination.parent.mkdir(parents=True, exist_ok=True)
     if not refresh and destination.exists() and destination.stat().st_size > 0:
         return
-    with urlopen(url, timeout=120) as response:
-        destination.write_bytes(response.read())
+    for attempt in range(4):
+        try:
+            with urlopen(url, timeout=120) as response:
+                data = response.read()
+            break
+        except HTTPError as error:
+            rate_limited = error.code == 403 and (
+                "rate limit" in str(error.reason).lower()
+                or error.headers.get("X-RateLimit-Remaining") == "0"
+            )
+            if attempt == 3 or (not rate_limited and error.code not in {429, 500, 502, 503, 504}):
+                raise
+            retry_after = error.headers.get("Retry-After", "")
+            sleep(max(15 * 2**attempt, min(120, int(retry_after)) if retry_after.isdigit() else 0))
+    if not data:
+        raise RuntimeError(f"Empty download for {destination.name}")
+    pending = destination.with_suffix(destination.suffix + ".part")
+    pending.write_bytes(data)
+    pending.replace(destination)
 
 
 def parse_int(value: str | None) -> int:
