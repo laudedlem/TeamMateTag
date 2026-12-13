@@ -382,8 +382,8 @@ def nba_appearances(event: dict[str, Any], player_map: dict[str, tuple[str, str 
                 team_name=row.team_name,
                 position=row.position,
                 games_total=1,
-                goals=0,
-                assists=0,
+                goals=row.three_pointers,
+                assists=row.assists,
                 points=row.points,
                 headshot_url=row.headshot_url,
             )
@@ -834,6 +834,12 @@ def upload_compact(path: Path, sport: str, season: int, prune_live_staging: bool
                 ON CONFLICT (sport_id, player_id, position) DO UPDATE
                 SET games=GREATEST(sport_player_positions.games, EXCLUDED.games)
                 """, positions)
+            cur.execute(
+                """CREATE TEMP TABLE prior_live_traits ON COMMIT DROP AS
+                   SELECT player_id, games, points, goals, assists FROM sport_player_season_traits
+                    WHERE sport_id=%s AND season=%s""",
+                (sport, season),
+            )
             cur.execute("DELETE FROM sport_player_season_traits WHERE sport_id=%s AND season=%s", (sport, season))
             pg_execute_values(cur, """
                 INSERT INTO sport_player_season_traits
@@ -949,19 +955,26 @@ def upload_compact(path: Path, sport: str, season: int, prune_live_staging: bool
             )
             cur.execute(
                 """
-                WITH career AS (
-                    SELECT st.sport_id, st.player_id,
-                           SUM(st.games)::integer AS career_games,
-                           SUM(st.points)::integer AS career_points,
-                           SUM(st.goals)::integer AS career_goals,
-                           SUM(st.assists)::integer AS career_assists
-                      FROM sport_player_season_traits st
-                     WHERE st.sport_id=%s
-                     GROUP BY st.sport_id, st.player_id
+                WITH changes AS (
+                    SELECT COALESCE(live.player_id, prior.player_id) AS player_id,
+                           COALESCE(live.games, 0)-COALESCE(prior.games, 0) AS games,
+                           COALESCE(live.points, 0)-COALESCE(prior.points, 0) AS points,
+                           COALESCE(live.goals, 0)-COALESCE(prior.goals, 0) AS goals,
+                           COALESCE(live.assists, 0)-COALESCE(prior.assists, 0) AS assists
+                      FROM (SELECT * FROM sport_player_season_traits WHERE sport_id=%s AND season=%s) live
+                      FULL JOIN prior_live_traits prior USING (player_id)
+                ), career AS (
+                    SELECT changes.player_id,
+                           GREATEST(COALESCE(t.career_games, 0)+changes.games, 0) AS career_games,
+                           GREATEST(COALESCE(t.career_points, 0)+changes.points, 0) AS career_points,
+                           GREATEST(COALESCE(t.career_goals, 0)+changes.goals, 0) AS career_goals,
+                           GREATEST(COALESCE(t.career_assists, 0)+changes.assists, 0) AS career_assists
+                      FROM changes LEFT JOIN sport_player_traits t
+                        ON t.sport_id=%s AND t.player_id=changes.player_id
                 )
                 INSERT INTO sport_player_traits
                     (sport_id, player_id, career_games, career_points, career_goals, career_assists, source, updated_at)
-                SELECT sport_id, player_id, career_games, career_points, career_goals, career_assists, %s, now()
+                SELECT %s, player_id, career_games, career_points, career_goals, career_assists, %s, now()
                   FROM career
                 ON CONFLICT (sport_id, player_id) DO UPDATE
                 SET career_games=EXCLUDED.career_games,
@@ -976,7 +989,7 @@ def upload_compact(path: Path, sport: str, season: int, prune_live_staging: bool
                       (EXCLUDED.career_games, EXCLUDED.career_points,
                        EXCLUDED.career_goals, EXCLUDED.career_assists)
                 """,
-                (sport, config["source"]),
+                (sport, season, sport, sport, config["source"]),
             )
             if prune_live_staging:
                 cur.execute("DELETE FROM sport_live_player_games WHERE sport_id=%s AND season=%s", (sport, season))

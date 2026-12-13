@@ -15,9 +15,9 @@ decision needs context.
   `https://teammatetag.vercel.app`.
 - Repo is `https://github.com/laudedlem/TeamMateTag`; local folder is
   `C:\Users\laude\Desktop\base2nerdle`; active branch is `main`.
-- Current display version is `0.6.38`, with a Vercel-served mirror of reviewed
-  headshots, canonical NBA live player IDs, consistent NHL search keys,
-  and Film Review generation scheduled ahead of the daily rollover.
+- Current display version is `0.6.39`. Playoff powerups distinguish a missing
+  franchise connection from a burned team-season. NBA/NHL and NFL refresh
+  career stats by applying changes to the published season totals.
   Verify the production footer after each deployment.
 - Stack is Flask + vanilla JavaScript on Vercel, Supabase Postgres, Supabase
   Storage, Supabase Auth, and a server-side session cookie.
@@ -77,6 +77,11 @@ decision needs context.
   search/card rollups, coverage flags, headshot status/object paths, mutable
   game/profile/friend/leaderboard state, and small derived qualifiers where
   query speed needs them.
+- For Playoffs, season `0` stores historical peaks and live season rows hold
+  the current scoring totals. Never sum historical peaks into career totals.
+  The Vercel headshot mirror is built with `scripts/build_headshot_mirror.py`
+  from reviewed offline WebPs. Rebuild and deploy the mirror after reviewing
+  portraits for newly added players.
 - Supabase Storage should hold optimized static/file payloads:
   headshot WebPs, static Film Review puzzle mirrors, manifests, and other
   small runtime JSON/gzip artifacts.

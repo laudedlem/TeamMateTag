@@ -77,7 +77,7 @@ SUPABASE_ANON_KEY = os.environ.get("SUPABASE_ANON_KEY")
 SUPABASE_SERVICE_ROLE_KEY = os.environ.get("SUPABASE_SERVICE_ROLE_KEY")
 PUBLIC_APP_URL = os.environ.get("PUBLIC_APP_URL")
 
-APP_VERSION = "0.6.38"
+APP_VERSION = "0.6.39"
 FRIEND_CHALLENGE_TTL_SECONDS = 30
 INTERNAL_AUTH_EMAIL_DOMAIN = "auth.teammatetag.com"
 HEADSHOT_AUDIT_TOKEN = os.environ.get("HEADSHOT_AUDIT_TOKEN", "")
@@ -2852,7 +2852,9 @@ def mirrored_headshot(sport: str, filename: str):
         data = archive.read(filename)
     except KeyError:
         abort(404)
-    return send_file(BytesIO(data), mimetype="image/webp", max_age=86400)
+    response = send_file(BytesIO(data), mimetype="image/webp", max_age=86400)
+    response.headers["Vercel-CDN-Cache-Control"] = "public, s-maxage=86400, stale-while-revalidate=604800"
+    return response
 
 
 @app.route("/local-headshots/<sport>/<path:filename>")
@@ -3301,6 +3303,7 @@ def account_login():
     password = data.get("password") or ""
     if not identifier or not password:
         return jsonify({"error": "identifier and password required"}), 400
+    unavailable = {"error": "Account sign-in is temporarily unavailable. You can still play as a guest."}
     with db() as conn:
         row = conn.execute(
             """SELECT user_id::text, display_name, username, email, auth_user_id::text,
@@ -3323,6 +3326,8 @@ def account_login():
             existing_auth_user_id = _find_auth_user_id_by_email(conn, email)
             if existing_auth_user_id:
                 signin_res = _supabase_signin(email, password)
+                if signin_res.status_code == 402:
+                    return jsonify(unavailable), 503
                 signin_json = signin_res.json()
                 if signin_res.status_code >= 400:
                     message = signin_json.get("msg") or signin_json.get("error_description") or signin_json.get("error") or "login failed"
@@ -3335,6 +3340,8 @@ def account_login():
                     username or email.split("@", 1)[0],
                     display_name or username or email.split("@", 1)[0],
                 )
+                if create_res.status_code == 402:
+                    return jsonify(unavailable), 503
                 create_json = create_res.json()
                 if create_res.status_code >= 400:
                     message = create_json.get("msg") or create_json.get("error_description") or create_json.get("error") or "could not migrate account"
@@ -3343,6 +3350,8 @@ def account_login():
                 if not auth_user_id:
                     return jsonify({"error": "could not finish Supabase Auth migration for this account"}), 502
                 signin_res = _supabase_signin(email, password)
+                if signin_res.status_code == 402:
+                    return jsonify(unavailable), 503
                 signin_json = signin_res.json()
                 if signin_res.status_code >= 400:
                     message = signin_json.get("msg") or signin_json.get("error_description") or signin_json.get("error") or "login failed"
@@ -3358,6 +3367,8 @@ def account_login():
             )
         else:
             signin_res = _supabase_signin(email, password)
+            if signin_res.status_code == 402:
+                return jsonify(unavailable), 503
             signin_json = signin_res.json()
             if signin_res.status_code >= 400:
                 message = signin_json.get("msg") or signin_json.get("error_description") or signin_json.get("error") or "login failed"
@@ -5277,7 +5288,9 @@ def _local_position_tokens(position: str | None) -> set[str]:
 
 def _local_po_traits(conn: sqlite3.Connection, sport: str, player_id: str) -> dict:
     row = conn.execute(
-        """SELECT p.primary_pos, COALESCE(NULLIF(pt.career_games, 0), s.career_games),
+        """SELECT p.primary_pos,
+                  CASE WHEN p.sport_id='football' THEN s.career_games
+                       ELSE COALESCE(NULLIF(pt.career_games, 0), s.career_games) END,
                   COUNT(DISTINCT a.team_id), COUNT(DISTINCT t.franchise_id), COUNT(DISTINCT a.season),
                   COALESCE(pt.career_points, 0), COALESCE(pt.career_goals, 0), COALESCE(pt.career_assists, 0),
                   COALESCE(pt.career_touchdowns, 0), COALESCE(pt.passing_touchdowns, 0), COALESCE(pt.rushing_touchdowns, 0),
@@ -5524,13 +5537,9 @@ def _local_po_powerup_move(conn: sqlite3.Connection, game: dict, raw: str, playe
     candidate_id, name, disambiguation, ambiguous_count = _local_po_pick(conn, sport, raw, player_id)
     if not candidate_id or candidate_id in state.chain:
         return None
-    current_franchises = {row[0] for row in conn.execute(
-        """SELECT DISTINCT t.franchise_id FROM sport_appearances a JOIN sport_teams t
-               ON t.sport_id=a.sport_id AND t.team_id=a.team_id AND t.season=a.season
-             WHERE a.sport_id=? AND a.player_id=? AND a.season >= 2000""", (sport, state.current_player_id))}
     traits = _local_po_traits(conn, sport, candidate_id)
     requires_franchise = _local_po_powerup_requires_franchise(meta)
-    eligible = bool(current_franchises) if requires_franchise else True
+    eligible = True
     kind = meta.get("kind")
     if kind == "veteran":
         eligible = eligible and int(traits.get("career_games", 0)) >= int(meta.get("career_games") or 0)
@@ -5561,8 +5570,19 @@ def _local_po_powerup_move(conn: sqlite3.Connection, game: dict, raw: str, playe
         """SELECT a.team_id, a.season FROM sport_appearances a JOIN sport_teams t
                ON t.sport_id=a.sport_id AND t.team_id=a.team_id AND t.season=a.season
              WHERE a.sport_id=? AND a.player_id=? AND a.season >= 2000
-               AND t.franchise_id IN ({}) ORDER BY a.season, a.team_id""".format(
-            ",".join("?" for _ in current_franchises)), (sport, candidate_id, *sorted(current_franchises))).fetchall()
+               AND t.franchise_id IN (
+                   SELECT DISTINCT t2.franchise_id
+                     FROM sport_appearances a2 JOIN sport_teams t2
+                       ON t2.sport_id=a2.sport_id AND t2.team_id=a2.team_id AND t2.season=a2.season
+                    WHERE a2.sport_id=? AND a2.player_id=? AND a2.season >= 2000
+               )
+             ORDER BY a.season, a.team_id""",
+        (sport, candidate_id, sport, state.current_player_id),
+    ).fetchall()
+    if not rows:
+        return {"outcome": "powerup_not_eligible", "player_id": candidate_id, "display_name": name,
+                "disambiguation": disambiguation, "ambiguous_count": ambiguous_count, "powerup_key": key,
+                "powerup_label": label, "reason": f"{name} has not played for a franchise shared with {state.current_player_name}."}
     available = [(team, season) for team, season in rows if not state.is_burned((team, season))]
     if not available:
         return {"outcome": "blocked_by_burned", "player_id": candidate_id, "display_name": name,
@@ -10350,6 +10370,9 @@ def _bot_powerup_candidates(conn, sport: str, state: GameState, powerup_key: str
                 "all_star_count": "COALESCE(pt.all_star_count, 0)",
                 "mvp_count": "COALESCE(pt.mvp_count, 0)",
             }.get(stat_key, "ps.career_games")
+            if meta.get("kind") == "veteran":
+                threshold = int(meta.get("career_games") or 0)
+                trait_order = "ps.career_games" if sport == "football" else "COALESCE(NULLIF(pt.career_games, 0), ps.career_games)"
             franchise_filter = ""
             if _local_po_powerup_requires_franchise(meta):
                 franchise_filter = """

@@ -39,6 +39,8 @@ class LiveAppearance:
     position: str | None
     minutes: float
     points: int
+    three_pointers: int
+    assists: int
     headshot_url: str | None
 
 
@@ -170,7 +172,7 @@ def fetch_game_appearances(
                 minutes_index = keys.index("minutes")
             except ValueError:
                 minutes_index = 0
-            points_index = keys.index("points") if "points" in keys else None
+            stat_indexes = {key: index for index, key in enumerate(keys)}
             for athlete_row in stat_group.get("athletes") or []:
                 if athlete_row.get("didNotPlay"):
                     continue
@@ -184,7 +186,10 @@ def fetch_game_appearances(
                 player_id, external_id, _temporary = resolve_player(espn_id, display_name, player_map, name_map)
                 position = ((athlete.get("position") or {}).get("abbreviation") or None)
                 headshot = ((athlete.get("headshot") or {}).get("href") or None)
-                points = parse_int(stats[points_index]) if points_index is not None and points_index < len(stats) else 0
+                def stat(key: str) -> str:
+                    index = stat_indexes.get(key)
+                    return str(stats[index]) if index is not None and index < len(stats) else ""
+
                 appearances.append(
                     LiveAppearance(
                         game_id=game_id,
@@ -198,7 +203,9 @@ def fetch_game_appearances(
                         team_name=team_name,
                         position=position,
                         minutes=minutes,
-                        points=points,
+                        points=parse_int(stat("points")),
+                        three_pointers=parse_int(stat("threePointFieldGoalsMade-threePointFieldGoalsAttempted").split("-", 1)[0]),
+                        assists=parse_int(stat("assists")),
                         headshot_url=headshot,
                     )
                 )

@@ -586,19 +586,26 @@ def refresh_local_playoff_support(conn: sqlite3.Connection, season: int) -> None
         """
         INSERT OR IGNORE INTO player_powerup_qualifications
             (player_id, powerup_key, franchise_id, team_id, season)
+        WITH totals AS (
+            SELECT player_id, season, SUM(home_runs) AS home_runs,
+                   SUM(strikeouts_pitched) AS strikeouts_pitched
+              FROM mlb_live_player_season_stats
+             WHERE season = ?
+             GROUP BY player_id, season
+        )
         SELECT s.player_id, 'bubblegum', t.franchise_id, s.team_id, s.season
           FROM mlb_live_player_season_stats s
           JOIN teams t ON t.team_id = s.team_id AND t.season = s.season
-         WHERE s.season = ?
-           AND s.home_runs >= 40
+          JOIN totals ON totals.player_id=s.player_id AND totals.season=s.season
+         WHERE totals.home_runs >= 40 AND s.home_runs > 0
         UNION
         SELECT s.player_id, 'pine_tar', t.franchise_id, s.team_id, s.season
           FROM mlb_live_player_season_stats s
           JOIN teams t ON t.team_id = s.team_id AND t.season = s.season
-         WHERE s.season = ?
-           AND s.strikeouts_pitched >= 200
+          JOIN totals ON totals.player_id=s.player_id AND totals.season=s.season
+         WHERE totals.strikeouts_pitched >= 200 AND s.strikeouts_pitched > 0
         """,
-        (season, season),
+        (season,),
     )
     conn.execute(
         """

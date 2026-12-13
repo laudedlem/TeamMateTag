@@ -126,6 +126,18 @@ def test_veteran_presence_rejects_qualified_player_from_another_franchise():
     result = _local_po_powerup_move(_conn(), game, "Connor McDavid", None)
 
     assert result["outcome"] == "powerup_not_eligible"
+    assert "franchise" in result["reason"]
+    assert game["state"].chain == ["perron"]
+
+
+def test_veteran_presence_reports_burned_only_for_existing_franchise_seasons():
+    game = _game()
+    game["state"].strikes[("TOR", 2018)] = 3
+    result = _local_po_powerup_move(_conn(), game, "John Tavares", None)
+
+    assert result["outcome"] == "blocked_by_burned"
+    assert result["burned_seasons"] == [{"team_id": "TOR", "season": 2018}]
+    assert game["state"].chain == ["sundin"]
 
 
 def test_veteran_presence_still_allows_same_franchise_qualified_player():

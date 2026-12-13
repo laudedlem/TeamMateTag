@@ -31,8 +31,8 @@ DATABASE = ROOT / "db" / "teammatetag_local.sqlite"
 NBA_STATS = ROOT / "raw" / "nba_kaggle" / "PlayerStatistics.csv"
 NHL_URL = "https://www.kaggle.com/api/v1/datasets/download/flynn28/nhl-player-database"
 NBA_AWARDS_URL = "https://www.kaggle.com/api/v1/datasets/download/sumitrodatta/nba-aba-baa-stats"
-NFL_URL = "https://github.com/nflverse/nflverse-data/releases/download/player_stats/stats_player_week_{season}.csv"
-NFL_SEASON_URL = "https://github.com/nflverse/nflverse-data/releases/download/player_stats/stats_player_reg_{season}.csv"
+NFL_URL = "https://github.com/nflverse/nflverse-data/releases/download/stats_player/stats_player_week_{season}.csv"
+NFL_SEASON_URL = "https://github.com/nflverse/nflverse-data/releases/download/stats_player/stats_player_reg_{season}.csv"
 NFL_SCHEDULES_URL = "https://github.com/nflverse/nflverse-data/releases/download/schedules/games.csv"
 HOCKEYDB_MASTER_URL = "https://raw.githubusercontent.com/rippinrobr/hockey-databank/master/Master.csv"
 HOCKEYDB_AWARDS_URL = "https://raw.githubusercontent.com/rippinrobr/hockey-databank/master/AwardsPlayers.csv"
@@ -416,7 +416,7 @@ def load_nfl(conn: sqlite3.Connection, first_season: int, last_season: int) -> t
         response.raise_for_status()
         for row in csv.DictReader(io.StringIO(response.text)):
             player_id = (row.get("player_id") or "").strip()
-            if not player_id:
+            if not player_id or row.get("season_type") not in {None, "", "REG"}:
                 continue
             stats = totals[f"nfl:{player_id}"]
             stats["games"] += integer(row.get("games")) if is_season_total else 1

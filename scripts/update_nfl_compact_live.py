@@ -8,13 +8,16 @@ only rollups plus compact same-game teammate proofs to Supabase.
 from __future__ import annotations
 
 import argparse
+import csv
 import datetime as dt
+import io
 import os
 import sqlite3
 import sys
 from pathlib import Path
 from collections import defaultdict
 from urllib.error import HTTPError
+from urllib.request import urlopen
 
 try:
     import psycopg
@@ -41,6 +44,7 @@ SPORT_ID = "football"
 SOURCE_NAME = "nflverse_snap_counts"
 LIVE_SOURCE = ROOT / "raw" / "nfl_game_teammates" / "nfl_snap_teammates_live.sqlite"
 LIVE_RUNTIME_DIR = ROOT / "raw" / "football_live_runtime"
+STATS_URL = "https://github.com/nflverse/nflverse-data/releases/download/stats_player/stats_player_reg_{season}.csv"
 
 
 def default_nfl_season(today: dt.date | None = None) -> int:
@@ -304,12 +308,118 @@ def copy_rows(cur: "psycopg.Cursor", sql: str, rows: list[tuple], page_size: int
         cur.executemany(sql, rows[start:start + page_size])
 
 
+def nfl_season_stats(season: int) -> list[tuple]:
+    with urlopen(STATS_URL.format(season=season), timeout=60) as response:
+        rows = csv.DictReader(io.TextIOWrapper(response, encoding="utf-8-sig", newline=""))
+
+        def number(row: dict, key: str) -> float:
+            return float(row.get(key) or 0)
+
+        result = []
+        for row in rows:
+            if not row["player_id"] or row["season_type"] != "REG" or int(row["season"]) != season:
+                continue
+            passing, rushing, receiving = (int(number(row, key)) for key in ("passing_tds", "rushing_tds", "receiving_tds"))
+            other = sum(int(number(row, key)) for key in ("special_teams_tds", "def_tds", "fumble_recovery_tds"))
+            result.append((
+                f"nfl:{row['player_id']}", int(number(row, "games")), passing + rushing + receiving + other,
+                passing, rushing, receiving, number(row, "def_sacks"), int(number(row, "def_interceptions")),
+            ))
+    if not result or len({row[0] for row in result}) != len(result):
+        raise RuntimeError(f"Invalid NFL regular-season totals for {season}")
+    return result
+
+
+def publish_nfl_season_stats(cur: "psycopg.Cursor", season: int, stats: list[tuple]) -> int:
+    cur.execute("""CREATE TEMP TABLE nfl_incoming_stats (
+        player_id text PRIMARY KEY, games integer, touchdowns integer, passing_touchdowns integer,
+        rushing_touchdowns integer, receiving_touchdowns integer, sacks real, interceptions integer
+    ) ON COMMIT DROP""")
+    with cur.copy("COPY nfl_incoming_stats FROM STDIN") as stream:
+        for row in stats:
+            stream.write_row(row)
+    cur.execute(
+        """WITH changes AS (
+               SELECT COALESCE(new.player_id, old.player_id) AS player_id,
+                      COALESCE(new.touchdowns,0)-COALESCE(old.touchdowns,0) AS touchdowns,
+                      COALESCE(new.passing_touchdowns,0)-COALESCE(old.passing_touchdowns,0) AS passing,
+                      COALESCE(new.rushing_touchdowns,0)-COALESCE(old.rushing_touchdowns,0) AS rushing,
+                      COALESCE(new.receiving_touchdowns,0)-COALESCE(old.receiving_touchdowns,0) AS receiving,
+                      COALESCE(new.sacks,0)-COALESCE(old.sacks,0) AS sacks,
+                      COALESCE(new.interceptions,0)-COALESCE(old.interceptions,0) AS interceptions
+                 FROM nfl_incoming_stats new
+                 FULL JOIN (SELECT * FROM sport_player_season_traits WHERE sport_id='football' AND season=%s) old
+                   USING (player_id)
+           )
+           INSERT INTO sport_player_traits
+                 (sport_id, player_id, career_games, career_touchdowns, passing_touchdowns,
+                  rushing_touchdowns, receiving_touchdowns, career_sacks, career_interceptions, source)
+           SELECT 'football', changes.player_id, COALESCE(NULLIF(s.career_games,0), t.career_games,0),
+                  GREATEST(COALESCE(t.career_touchdowns,0)+changes.touchdowns,0),
+                  GREATEST(COALESCE(t.passing_touchdowns,0)+changes.passing,0),
+                  GREATEST(COALESCE(t.rushing_touchdowns,0)+changes.rushing,0),
+                  GREATEST(COALESCE(t.receiving_touchdowns,0)+changes.receiving,0),
+                  GREATEST(COALESCE(t.career_sacks,0)+changes.sacks,0),
+                  GREATEST(COALESCE(t.career_interceptions,0)+changes.interceptions,0),
+                  'nflverse_regular_season'
+             FROM changes JOIN sport_players p ON p.sport_id='football' AND p.player_id=changes.player_id
+             LEFT JOIN sport_player_traits t ON t.sport_id=p.sport_id AND t.player_id=p.player_id
+             LEFT JOIN sport_players_searchable s ON s.sport_id=p.sport_id AND s.player_id=p.player_id
+           ON CONFLICT (sport_id, player_id) DO UPDATE
+             SET career_games=EXCLUDED.career_games, career_touchdowns=EXCLUDED.career_touchdowns,
+                 passing_touchdowns=EXCLUDED.passing_touchdowns, rushing_touchdowns=EXCLUDED.rushing_touchdowns,
+                 receiving_touchdowns=EXCLUDED.receiving_touchdowns, career_sacks=EXCLUDED.career_sacks,
+                 career_interceptions=EXCLUDED.career_interceptions, source=EXCLUDED.source, updated_at=now()
+           WHERE (sport_player_traits.career_games, sport_player_traits.career_touchdowns,
+                  sport_player_traits.passing_touchdowns, sport_player_traits.rushing_touchdowns,
+                  sport_player_traits.receiving_touchdowns, sport_player_traits.career_sacks,
+                  sport_player_traits.career_interceptions)
+              IS DISTINCT FROM
+                 (EXCLUDED.career_games, EXCLUDED.career_touchdowns, EXCLUDED.passing_touchdowns,
+                  EXCLUDED.rushing_touchdowns, EXCLUDED.receiving_touchdowns, EXCLUDED.career_sacks,
+                  EXCLUDED.career_interceptions)""",
+        (season,),
+    )
+    cur.execute(
+        """DELETE FROM sport_player_season_traits old WHERE sport_id='football' AND season=%s
+              AND NOT EXISTS (SELECT 1 FROM nfl_incoming_stats new WHERE new.player_id=old.player_id)""",
+        (season,),
+    )
+    cur.execute(
+        """INSERT INTO sport_player_season_traits
+               (sport_id, player_id, season, games, touchdowns, passing_touchdowns,
+                rushing_touchdowns, receiving_touchdowns, sacks, interceptions, source)
+           SELECT 'football', new.player_id, %s, new.games, new.touchdowns, new.passing_touchdowns,
+                  new.rushing_touchdowns, new.receiving_touchdowns, new.sacks, new.interceptions, 'nflverse_regular_season'
+             FROM nfl_incoming_stats new JOIN sport_players p ON p.sport_id='football' AND p.player_id=new.player_id
+           ON CONFLICT (sport_id, player_id, season) DO UPDATE
+             SET games=EXCLUDED.games, touchdowns=EXCLUDED.touchdowns, passing_touchdowns=EXCLUDED.passing_touchdowns,
+                 rushing_touchdowns=EXCLUDED.rushing_touchdowns, receiving_touchdowns=EXCLUDED.receiving_touchdowns,
+                 sacks=EXCLUDED.sacks, interceptions=EXCLUDED.interceptions, source=EXCLUDED.source
+           WHERE (sport_player_season_traits.games, sport_player_season_traits.touchdowns,
+                  sport_player_season_traits.passing_touchdowns, sport_player_season_traits.rushing_touchdowns,
+                  sport_player_season_traits.receiving_touchdowns, sport_player_season_traits.sacks, sport_player_season_traits.interceptions)
+              IS DISTINCT FROM
+                 (EXCLUDED.games, EXCLUDED.touchdowns, EXCLUDED.passing_touchdowns,
+                  EXCLUDED.rushing_touchdowns, EXCLUDED.receiving_touchdowns, EXCLUDED.sacks, EXCLUDED.interceptions)""",
+        (season,),
+    )
+    return cur.rowcount
+
+
 def upload_compact(path: Path, season: int, prune_live_staging: bool) -> dict[str, int | str]:
     if psycopg is None:
         raise SystemExit("ERROR: install psycopg first: pip install 'psycopg[binary]'")
     database_url = os.environ.get("DIRECT_URL") or os.environ.get("DATABASE_URL")
     if not database_url:
         raise SystemExit("ERROR: DIRECT_URL or DATABASE_URL is required for --upload")
+    try:
+        season_stats = nfl_season_stats(season)
+    except HTTPError as error:
+        if error.code != 404:
+            raise
+        season_stats = []
+        print(f"Regular-season NFL stats are not published yet for {season}; keeping existing traits.")
     src = sqlite3.connect(path)
     try:
         tables = {}
@@ -446,6 +556,7 @@ def upload_compact(path: Path, season: int, prune_live_staging: bool) -> dict[st
                     """,
                     [(SPORT_ID, yr, SPORT_ID, b, SPORT_ID, team, yr, SPORT_ID, a) for a, b, team, yr in proofs],
                 )
+            stats_updated = publish_nfl_season_stats(cur, season, season_stats) if season_stats else 0
             if prune_live_staging:
                 cur.execute("DELETE FROM sport_live_player_games WHERE sport_id=%s AND season=%s", (SPORT_ID, season))
                 removed_player_games = int(cur.rowcount)
@@ -461,6 +572,7 @@ def upload_compact(path: Path, season: int, prune_live_staging: bool) -> dict[st
         "players": len(tables["sport_players"][1]),
         "appearances": len(tables["sport_appearances"][1]),
         "proofs": len(proofs),
+        "season_stats_updated": stats_updated,
         "removed_live_player_games": removed_player_games,
         "removed_live_games": removed_games,
         "database_size": str(db_size),
