@@ -82,9 +82,9 @@ CREATE TABLE IF NOT EXISTS nfl_snap_build_meta (
 """
 
 
-def download(url: str, destination: Path) -> None:
+def download(url: str, destination: Path, refresh: bool = False) -> None:
     destination.parent.mkdir(parents=True, exist_ok=True)
-    if destination.exists() and destination.stat().st_size > 0:
+    if not refresh and destination.exists() and destination.stat().st_size > 0:
         return
     with urlopen(url, timeout=120) as response:
         destination.write_bytes(response.read())
@@ -117,8 +117,8 @@ def split_name(name: str) -> tuple[str | None, str | None]:
     return parts[0], parts[-1]
 
 
-def load_player_registry() -> tuple[dict[str, str], dict[str, dict[str, str]]]:
-    download(PLAYERS_URL, PLAYERS_CACHE)
+def load_player_registry(refresh: bool = False) -> tuple[dict[str, str], dict[str, dict[str, str]]]:
+    download(PLAYERS_URL, PLAYERS_CACHE, refresh)
     pfr_to_player_id: dict[str, str] = {}
     registry: dict[str, dict[str, str]] = {}
     with PLAYERS_CACHE.open(encoding="utf-8-sig", newline="") as handle:
@@ -133,7 +133,7 @@ def load_player_registry() -> tuple[dict[str, str], dict[str, dict[str, str]]]:
 
 
 def build(args: argparse.Namespace) -> None:
-    pfr_to_player_id, registry = load_player_registry()
+    pfr_to_player_id, registry = load_player_registry(args.refresh)
     args.output.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(args.output)
     conn.executescript(SCHEMA)
@@ -149,7 +149,7 @@ def build(args: argparse.Namespace) -> None:
     stored_rows = 0
     for season in range(args.season_start, args.season_end + 1):
         path = SNAP_CACHE / f"snap_counts_{season}.csv"
-        download(SNAP_URL.format(season=season), path)
+        download(SNAP_URL.format(season=season), path, args.refresh)
         season_rows = 0
         season_games = set()
         with path.open(encoding="utf-8-sig", newline="") as handle:
@@ -301,6 +301,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--season-start", type=int, default=2013)
     parser.add_argument("--season-end", type=int, default=2025)
     parser.add_argument("--output", type=Path, default=DEFAULT_OUTPUT)
+    parser.add_argument("--refresh", action="store_true")
     args = parser.parse_args(argv)
     build(args)
     return 0

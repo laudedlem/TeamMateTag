@@ -6,6 +6,7 @@ let activeQueueSports = [];
 const preloadedPreviewImages = new Set();
 
 function preloadPreviewImage(url) {
+  url = gameHeadshotUrl(url);
   if (!url || preloadedPreviewImages.has(url)) return;
   preloadedPreviewImages.add(url);
   const img = new Image();
@@ -379,7 +380,7 @@ function renderFilmPreview(sport, data) {
   meta.className = `film-hub-meta ${compact ? 'compact-names' : ''}`;
   meta.innerHTML = `<span class="film-preview-pair">${preview.map((player) => `
       <span class="film-preview-player">
-        <span class="film-preview-photo">${player.headshot_url ? `<img src="${escapeHtml(player.headshot_url)}" alt="" loading="eager" decoding="async" fetchpriority="high">` : ''}</span>
+        <span class="film-preview-photo">${player.headshot_url ? `<img ${gameHeadshotAttributes(player.headshot_url, escapeHtml)} alt="" loading="eager" decoding="async" fetchpriority="high">` : ''}</span>
         <small>${escapeHtml(player.name || 'Unknown')}</small>
       </span>`).join('')}</span>`;
   tile.appendChild(meta);
@@ -491,7 +492,7 @@ function renderManagerTiles(summary) {
       const starter = data.starter || {};
       preloadPreviewImage(starter.headshot_url);
       const photo = starter.headshot_url
-        ? `<img src="${escapeHtml(starter.headshot_url)}" alt="" loading="eager" decoding="async" fetchpriority="high">`
+        ? `<img ${gameHeadshotAttributes(starter.headshot_url, escapeHtml)} alt="" loading="eager" decoding="async" fetchpriority="high">`
         : '';
       starterTarget.innerHTML = `<span class="manager-starter-photo ${photo ? '' : 'placeholder'}">${photo}</span>
         <span><small>Today's Starter</small>${managerStarterNameHtml(starter.name)}</span>`;

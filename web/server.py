@@ -25,6 +25,8 @@ import sys
 import uuid
 import hashlib
 import hmac
+from functools import lru_cache
+from io import BytesIO
 from urllib.parse import quote_plus, urljoin
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -32,6 +34,7 @@ from datetime import datetime, timezone, timedelta, date
 from zoneinfo import ZoneInfo
 from pathlib import Path
 from threading import Lock
+from zipfile import ZipFile
 
 import psycopg
 import requests
@@ -48,7 +51,7 @@ try:
 except ImportError:
     pass
 
-from flask import abort, Flask, jsonify, make_response, redirect, render_template, request, send_from_directory
+from flask import abort, Flask, jsonify, make_response, redirect, render_template, request, send_file, send_from_directory
 from werkzeug.exceptions import HTTPException
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -66,7 +69,7 @@ from engine import (  # noqa: E402
 )
 from film_review_generator import generate as generate_local_film_review  # noqa: E402
 sys.path.insert(0, str(ROOT / "scripts"))
-from name_normalize import normalize  # noqa: E402
+from name_normalize import normalize, sport_search_key  # noqa: E402
 
 DATABASE_URL = os.environ.get("DATABASE_URL")
 SUPABASE_URL = os.environ.get("SUPABASE_URL")
@@ -74,7 +77,7 @@ SUPABASE_ANON_KEY = os.environ.get("SUPABASE_ANON_KEY")
 SUPABASE_SERVICE_ROLE_KEY = os.environ.get("SUPABASE_SERVICE_ROLE_KEY")
 PUBLIC_APP_URL = os.environ.get("PUBLIC_APP_URL")
 
-APP_VERSION = "0.6.35"
+APP_VERSION = "0.6.36"
 FRIEND_CHALLENGE_TTL_SECONDS = 30
 INTERNAL_AUTH_EMAIL_DOMAIN = "auth.teammatetag.com"
 HEADSHOT_AUDIT_TOKEN = os.environ.get("HEADSHOT_AUDIT_TOKEN", "")
@@ -2832,6 +2835,26 @@ def _insert_game(conn, table: str, blob: dict) -> str:
 # Routes
 # ============================================================
 
+@lru_cache(maxsize=4)
+def _headshot_mirror(sport: str) -> ZipFile | None:
+    path = ROOT / "web" / "headshot_mirror" / f"{sport}.zip"
+    return ZipFile(path) if path.is_file() else None
+
+
+@app.get("/headshots/v1/<sport>/<filename>")
+def mirrored_headshot(sport: str, filename: str):
+    if sport not in LOCAL_HEADSHOT_DIRS or not re.fullmatch(r"[a-zA-Z0-9_.-]+\.webp", filename):
+        abort(404)
+    archive = _headshot_mirror(sport)
+    if archive is None:
+        abort(404)
+    try:
+        data = archive.read(filename)
+    except KeyError:
+        abort(404)
+    return send_file(BytesIO(data), mimetype="image/webp", max_age=86400)
+
+
 @app.route("/local-headshots/<sport>/<path:filename>")
 def local_canonical_headshot(sport: str, filename: str):
     """Serve canonical local headshots only in the local sports build."""
@@ -4844,7 +4867,7 @@ def local_sport_autocomplete(sport: str):
     q = (request.args.get("q") or "").strip()
     if sport not in LOCAL_SPORT_SEEDS or not q:
         return jsonify([])
-    normalized = "".join(char for char in normalize(q) if char.isalnum())
+    normalized = sport_search_key(q)
     with _local_sport_conn() as conn:
         rows = conn.execute(
             """SELECT player_id, display_name, debut_year, final_year, career_games
@@ -8135,7 +8158,7 @@ def _save_sport_bp_run(conn, blob: dict, state: GameState):
 
 @app.route("/api/sports/<sport>/autocomplete")
 def sport_autocomplete(sport: str):
-    q = "".join(char for char in normalize(request.args.get("q") or "") if char.isalnum())
+    q = sport_search_key(request.args.get("q") or "")
     if not _is_cross_sport(sport) or not q:
         return jsonify([])
     if sport == "baseball":
@@ -8317,22 +8340,22 @@ def _film_pair_key(first: str, second: str) -> tuple[str, str]:
 def _film_history_constraints(conn, sport: str, puzzle_day: date) -> tuple[set[str], set[str], set[tuple[str, str]]]:
     """Return prior Film Review players, openings, and adjacent pairs for this sport.
 
-    The archive is intentionally stable, so future daily puzzles should avoid
-    reusing players or exact teammate pairings from earlier stored tapes.
+    Avoid recent players and preserve unique teammate pairings across the archive.
     """
     rows = conn.execute(
-        """SELECT puzzle FROM film_review_daily_puzzles
+        """SELECT puzzle_date, puzzle->'deck' FROM film_review_daily_puzzles
             WHERE sport_id=%s AND puzzle_date < %s""",
         (sport, puzzle_day),
     ).fetchall()
     opening_players: set[str] = set()
     all_players: set[str] = set()
     adjacent_pairs: set[tuple[str, str]] = set()
-    for (puzzle,) in rows:
-        deck = list((puzzle or {}).get("deck") or [])
-        if len(deck) >= 2:
+    recent_cutoff = puzzle_day - timedelta(days=21)
+    for day, deck in rows:
+        deck = deck or []
+        if day >= recent_cutoff:
             opening_players.update(deck[:2])
-        all_players.update(deck)
+            all_players.update(deck)
         for index in range(len(deck) - 1):
             adjacent_pairs.add(_film_pair_key(deck[index], deck[index + 1]))
     return all_players, opening_players, adjacent_pairs
@@ -9313,7 +9336,7 @@ def _build_film_review_puzzle_with_history(conn, sport: str, puzzle_day: date, u
     banned_players, banned_opening_players, banned_adjacent_pairs = _film_history_constraints(conn, sport, puzzle_day)
     generator_banned_players = set() if sport == "football" else banned_players
     last_error: Exception | None = None
-    for salt in range(80):
+    for salt in range(12):
         seed_suffix = "" if salt == 0 else f"alt{salt}"
         try:
             if sport == "baseball":
@@ -9343,10 +9366,7 @@ def _build_film_review_puzzle_with_history(conn, sport: str, puzzle_day: date, u
                     "deck": list(generated.deck),
                     "unit": generated.unit,
                 }
-            if (
-                not _film_puzzle_repeats_history(conn, sport, puzzle_day, puzzle)
-                and _film_puzzle_connections_are_clean(conn, sport, list(puzzle["deck"]))
-            ):
+            if _film_puzzle_connections_are_clean(conn, sport, list(puzzle["deck"])):
                 return puzzle
         except Exception as error:
             last_error = error

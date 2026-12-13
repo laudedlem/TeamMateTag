@@ -239,6 +239,7 @@ const SPORT_START_LABELS = {
 };
 
 function preloadHeadshotUrl(url) {
+  url = gameHeadshotUrl(url);
   if (!url || preloadedHeadshots.has(url)) return;
   preloadedHeadshots.add(url);
   const img = new Image();
@@ -2888,7 +2889,7 @@ function fulfilledWinPlayersHtml(players) {
     const value = Number(player?.win_condition_value || 0);
     const initials = name.split(/\s+/).filter(Boolean).slice(0, 2).map((part) => part[0]).join('').toUpperCase();
     const image = player?.headshot_url
-      ? `<img src="${escapeHtml(player.headshot_url)}" alt="" loading="lazy" decoding="async">`
+      ? `<img ${gameHeadshotAttributes(player.headshot_url, escapeHtml)} alt="" loading="lazy" decoding="async">`
       : `<span>${escapeHtml(initials || 'P')}</span>`;
     const valueBadge = value > 0 ? `<small>${value}x</small>` : '';
     return `<span class="win-hit-player">${image}<strong>${escapeHtml(name)}</strong>${valueBadge}</span>`;
@@ -3437,9 +3438,15 @@ function makePlayerCard(player, isSeed, options = {}) {
     img.decoding = 'async';
     img.loading = 'eager';
     img.fetchPriority = 'high';
-    img.src = player.headshot_url;
+    img.src = gameHeadshotUrl(player.headshot_url);
     img.onload = () => headshot.querySelector('.initials')?.remove();
-    img.onerror = () => img.remove();
+    img.onerror = () => {
+      if (img.getAttribute('src') === player.headshot_url) {
+        img.remove();
+      } else {
+        img.src = player.headshot_url;
+      }
+    };
     headshot.appendChild(img);
   }
   const info = document.createElement('div');
@@ -4316,7 +4323,7 @@ function renderFrLineupBoard() {
         const resultClass = frGame.finished && player ? (index < earnedCount ? 'earned' : 'missed') : '';
         const style = `--slot-x:${placement.x}%; --slot-y:${placement.y}%;`;
         return `<div class="fr-board-slot zone-${escapeHtml(placement.zone)} slot-${slot.toLowerCase()} slot-index-${index} ${player ? 'filled' : ''} ${resultClass}" style="${style}">
-          ${player?.headshot_url ? `<img class="fr-board-headshot" src="${escapeHtml(player.headshot_url)}" alt="" loading="eager" decoding="async" fetchpriority="high">` : ''}
+          ${player?.headshot_url ? `<img class="fr-board-headshot" ${gameHeadshotAttributes(player.headshot_url, escapeHtml)} alt="" loading="eager" decoding="async" fetchpriority="high">` : ''}
           <span class="fr-board-role">${escapeHtml(role)}</span>
           <span class="fr-board-player">${player ? escapeHtml(player.name) : ''}</span>
         </div>`;

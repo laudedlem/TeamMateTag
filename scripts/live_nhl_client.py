@@ -9,6 +9,8 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 import requests
+from requests.adapters import HTTPAdapter
+from urllib3.util.retry import Retry
 
 
 SPORT_ID = "hockey"
@@ -16,6 +18,11 @@ SOURCE = "nhl_web_api_game_log"
 API = "https://api-web.nhle.com/v1"
 EASTERN = ZoneInfo("America/New_York")
 FINAL_STATES = {"OFF"}
+SESSION = requests.Session()
+SESSION.mount("https://", HTTPAdapter(max_retries=Retry(
+    total=4, backoff_factor=2, status_forcelist=(429, 500, 502, 503, 504),
+    respect_retry_after_header=True,
+)))
 
 
 @dataclass(frozen=True)
@@ -42,7 +49,7 @@ class GameRows:
 
 
 def get_json(url: str) -> dict[str, Any]:
-    response = requests.get(url, timeout=30)
+    response = SESSION.get(url, timeout=30)
     response.raise_for_status()
     return response.json()
 

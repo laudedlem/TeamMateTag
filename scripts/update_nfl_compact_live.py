@@ -9,13 +9,12 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
-import json
 import os
 import sqlite3
 import sys
 from pathlib import Path
 from collections import defaultdict
-from urllib.request import urlopen
+from urllib.error import HTTPError
 
 try:
     import psycopg
@@ -40,7 +39,6 @@ from runtime_database_guard import enforce_runtime_database_limit  # noqa: E402
 
 SPORT_ID = "football"
 SOURCE_NAME = "nflverse_snap_counts"
-RELEASE_API = "https://api.github.com/repos/nflverse/nflverse-data/releases/tags/snap_counts"
 LIVE_SOURCE = ROOT / "raw" / "nfl_game_teammates" / "nfl_snap_teammates_live.sqlite"
 LIVE_RUNTIME_DIR = ROOT / "raw" / "football_live_runtime"
 
@@ -48,17 +46,6 @@ LIVE_RUNTIME_DIR = ROOT / "raw" / "football_live_runtime"
 def default_nfl_season(today: dt.date | None = None) -> int:
     today = today or dt.date.today()
     return today.year if today.month >= 8 else today.year - 1
-
-
-def snap_asset_available(season: int) -> tuple[bool, int]:
-    with urlopen(RELEASE_API, timeout=60) as response:
-        data = json.loads(response.read().decode("utf-8"))
-    asset_name = f"snap_counts_{season}.csv"
-    for asset in data.get("assets", []):
-        if asset.get("name") == asset_name:
-            size = int(asset.get("size") or 0)
-            return size > 1000, size
-    return False, 0
 
 
 def runtime_path(season: int) -> Path:
@@ -478,12 +465,17 @@ def main() -> int:
             raise SystemExit(f"ERROR: --skip-collect requested but local file does not exist: {output}")
         print(f"football compact live local reuse {args.season}: {output}")
     else:
-        available, size = snap_asset_available(args.season)
-        if not available:
-            print(f"nflverse snap_counts_{args.season}.csv is not available yet; size={size}; no-op")
-            return 0
-        print(f"building local NFL snap source for {args.season}; asset size={size:,}")
-        build_snap_source(["--season-start", str(args.season), "--season-end", str(args.season), "--output", str(LIVE_SOURCE)])
+        print(f"building local NFL snap source for {args.season}")
+        try:
+            build_snap_source([
+                "--season-start", str(args.season), "--season-end", str(args.season),
+                "--output", str(LIVE_SOURCE), "--refresh",
+            ])
+        except HTTPError as error:
+            if error.code == 404 and f"snap_counts_{args.season}.csv" in error.url:
+                print(f"nflverse snap counts are not available for {args.season}; no-op")
+                return 0
+            raise
         checks = build_local_runtime(args.season, output)
         print(f"local output: {output}")
         print(f"local size: {output.stat().st_size / 1024 / 1024:.1f} MB")

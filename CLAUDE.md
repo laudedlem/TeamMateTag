@@ -15,9 +15,9 @@ decision needs context.
   `https://teammatetag.vercel.app`.
 - Repo is `https://github.com/laudedlem/TeamMateTag`; local folder is
   `C:\Users\laude\Desktop\base2nerdle`; active branch is `main`.
-- Current display version is `0.6.35`, with Film Review canonical team-season
-  autocomplete, stable full NHL live-season names, current-season-only NHL
-  publisher writes, and clearer friend-forfeit game-over copy.
+- Current display version is `0.6.36`, with a Vercel-served mirror of reviewed
+  headshots, canonical NBA live player IDs, consistent NHL search keys,
+  and Film Review generation scheduled ahead of the daily rollover.
   Verify the production footer after each deployment.
 - Stack is Flask + vanilla JavaScript on Vercel, Supabase Postgres, Supabase
   Storage, Supabase Auth, and a server-side session cookie.

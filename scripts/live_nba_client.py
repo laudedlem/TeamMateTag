@@ -15,11 +15,12 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
 
 from build_nba_espn_game_teammates import ESPN_TO_NBA_TEAM, load_crosswalk  # noqa: E402
+from name_normalize import sport_search_key  # noqa: E402
 
 
 SPORT_ID = "basketball"
 SOURCE = "espn_nba_scoreboard_boxscore"
-DEFAULT_CROSSWALK = ROOT / "raw" / "nba_identity" / "espn_to_nba_crosswalk_auto.csv"
+DEFAULT_CROSSWALK = ROOT / "data" / "nba_espn_crosswalk.csv"
 EASTERN = ZoneInfo("America/New_York")
 API_BASE = "https://site.api.espn.com/apis/site/v2/sports/basketball/nba"
 
@@ -135,7 +136,7 @@ def resolve_player(
     mapped = player_map.get(espn_id)
     if mapped:
         return mapped[0], mapped[1], False
-    name_match = name_map.get(display_name.lower())
+    name_match = name_map.get(sport_search_key(display_name))
     if name_match:
         player_map[espn_id] = name_match
         return name_match[0], name_match[1], False

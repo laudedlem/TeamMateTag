@@ -32,6 +32,11 @@ def normalize(s: str) -> str:
     return re.sub(r"\s+", " ", cleaned).strip().lower()
 
 
+def sport_search_key(value: str) -> str:
+    """Match cross-sport prefixes independent of spaces and punctuation."""
+    return "".join(char for char in normalize(value) if char.isalnum())
+
+
 def first_last(first: str | None, last: str | None) -> str:
     return normalize(f"{first or ''} {last or ''}")
 

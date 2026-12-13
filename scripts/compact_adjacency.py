@@ -56,21 +56,20 @@ def replace_live_season_proofs(
         (scope, season),
     )
     previous = {(int(a), int(b), int(team)) for a, b, team in cur.fetchall()}
-    affected: dict[int, set[int]] = defaultdict(set)
+    obsolete = previous - replacement
+    new_pairs = replacement - previous
+    if not obsolete and not new_pairs:
+        return
     removed: dict[int, set[int]] = defaultdict(set)
-    for a, b, team in previous:
-        affected[a].add(a)
-        affected[b].add(b)
+    for a, b, team in obsolete:
         removed[a].add(_edge(b, team))
         removed[b].add(_edge(a, team))
     additions: dict[int, set[int]] = defaultdict(set)
-    for a, b, team in replacement:
-        affected[a].add(a)
-        affected[b].add(b)
+    for a, b, team in new_pairs:
         additions[a].add(_edge(b, team))
         additions[b].add(_edge(a, team))
 
-    affected_keys = sorted(affected)
+    affected_keys = sorted(removed.keys() | additions.keys())
     existing: dict[int, set[int]] = {}
     if affected_keys:
         cur.execute(
@@ -91,11 +90,16 @@ def replace_live_season_proofs(
                  SET edge_codes=EXCLUDED.edge_codes, updated_at=now()""",
             rows,
         )
-    cur.execute("DELETE FROM compact_live_season_proofs WHERE scope=%s AND season=%s", (scope, season))
-    if replacement:
+    if obsolete:
+        cur.executemany(
+            """DELETE FROM compact_live_season_proofs
+                 WHERE scope=%s AND season=%s AND player_a_key=%s AND player_b_key=%s AND team_key=%s""",
+            [(scope, season, a, b, team) for a, b, team in sorted(obsolete)],
+        )
+    if new_pairs:
         cur.executemany(
             """INSERT INTO compact_live_season_proofs
                     (scope, season, player_a_key, player_b_key, team_key)
                  VALUES (%s, %s, %s, %s, %s)""",
-            [(scope, season, a, b, team) for a, b, team in sorted(replacement)],
+            [(scope, season, a, b, team) for a, b, team in sorted(new_pairs)],
         )

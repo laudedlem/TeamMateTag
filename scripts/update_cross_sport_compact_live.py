@@ -33,7 +33,7 @@ except ImportError:
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
 
-from name_normalize import normalize  # noqa: E402
+from name_normalize import sport_search_key  # noqa: E402
 from compact_adjacency import replace_live_season_proofs, uses_compact_adjacency  # noqa: E402
 from runtime_database_guard import enforce_runtime_database_limit  # noqa: E402
 
@@ -279,7 +279,25 @@ def table_exists(conn: sqlite3.Connection, schema: str, table: str) -> bool:
 def load_catalog(conn: sqlite3.Connection, sport: str, season: int) -> dict[str, tuple[str, str | None]]:
     attach_catalog(conn)
     if not table_exists(conn, "catalog", "sport_players"):
-        return {}
+        database_url = os.environ.get("DIRECT_URL") or os.environ.get("DATABASE_URL")
+        if not database_url or psycopg is None:
+            raise RuntimeError(f"{sport} live build requires the local or deployed player catalog")
+        with psycopg.connect(database_url, connect_timeout=15, prepare_threshold=None) as catalog:
+            rows = catalog.execute(
+                """SELECT sport_id, player_id, external_id, display_name, first_name,
+                          last_name, debut_year, final_year, primary_pos
+                     FROM sport_players WHERE sport_id=%s""",
+                (sport,),
+            ).fetchall()
+        conn.executemany("INSERT OR IGNORE INTO sport_players VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", rows)
+    else:
+        load_local_catalog(conn, sport)
+    if sport == "basketball":
+        return nba_live.load_crosswalk(nba_live.DEFAULT_CROSSWALK)
+    return {}
+
+
+def load_local_catalog(conn: sqlite3.Connection, sport: str) -> None:
     conn.execute(
         """
         INSERT OR IGNORE INTO sport_teams
@@ -313,50 +331,15 @@ def load_catalog(conn: sqlite3.Connection, sport: str, season: int) -> dict[str,
             """,
             (sport,),
         )
-    mapping = {
-        str(external_id): (str(player_id), str(external_id) if external_id else None)
-        for external_id, player_id in conn.execute(
-            "SELECT external_id, player_id FROM sport_players WHERE sport_id=? AND external_id IS NOT NULL",
-            (sport,),
-        )
-    }
-    if sport == "basketball":
-        mapping.update(
-            {
-                espn_id: (player_id, external_id)
-                for espn_id, (player_id, external_id) in nba_live.load_crosswalk(nba_live.DEFAULT_CROSSWALK).items()
-            }
-        )
-        mapping.update(
-            {
-                player_id.replace("nba_espn:", ""): (player_id, external_id)
-                for player_id, external_id in conn.execute(
-                    """
-                    SELECT player_id, external_id
-                      FROM sport_players
-                     WHERE sport_id=? AND player_id LIKE 'nba_espn:%'
-                    """,
-                    (sport,),
-                )
-            }
-        )
-    return mapping
 
 
-def unique_name_map(conn: sqlite3.Connection, sport: str) -> dict[str, tuple[str, str | None]]:
-    return {
-        name.lower(): (player_id, external_id)
-        for name, _count, player_id, external_id in conn.execute(
-            """
-            SELECT LOWER(display_name), COUNT(*), MIN(player_id), MIN(external_id)
-              FROM sport_players
-             WHERE sport_id=?
-             GROUP BY LOWER(display_name)
-            HAVING COUNT(*)=1
-            """,
-            (sport,),
-        )
-    }
+def nba_unique_name_map(conn: sqlite3.Connection) -> dict[str, tuple[str, str | None]]:
+    candidates = defaultdict(list)
+    for player_id, external_id, name in conn.execute(
+        "SELECT player_id, external_id, display_name FROM sport_players WHERE sport_id='basketball' AND player_id LIKE 'nba:%'"
+    ):
+        candidates[sport_search_key(name)].append((player_id, external_id))
+    return {key: matches[0] for key, matches in candidates.items() if key and len(matches) == 1}
 
 
 def canonical_nhl_name_map(conn: sqlite3.Connection) -> dict[str, str]:
@@ -639,8 +622,8 @@ def refresh_local_search(conn: sqlite3.Connection, sport: str) -> None:
                 player_id,
                 name,
                 f"{pos or sport.upper()}, {debut or '?'}-{final or '?'}",
-                normalize(name),
-                normalize(last or name),
+                sport_search_key(name),
+                sport_search_key(last or name),
                 int(games or 0),
                 int(teammate_counts.get(player_id, 0)),
             )
@@ -670,7 +653,7 @@ def collect_local(path: Path, sport: str, season: int, start: date, end: date, r
     try:
         create_schema(conn)
         player_map = load_catalog(conn, sport, season)
-        name_map = unique_name_map(conn, sport)
+        name_map = nba_unique_name_map(conn) if sport == "basketball" else {}
         canonical_names = canonical_nhl_name_map(conn) if sport == "hockey" else {}
         if reset_season:
             for table in (
@@ -870,6 +853,32 @@ def upload_compact(path: Path, sport: str, season: int, prune_live_staging: bool
                     career_games=EXCLUDED.career_games,
                     teammate_count=EXCLUDED.teammate_count
                 """, searchable)
+            if sport == "basketball":
+                # Keep old IDs available to saved games, but remove superseded
+                # entries from search after replacing their live appearances.
+                cur.execute(
+                    """DELETE FROM sport_players_searchable s
+                         WHERE s.sport_id='basketball' AND s.player_id LIKE 'nba_espn:%%'
+                           AND NOT EXISTS (
+                               SELECT 1 FROM sport_appearances a
+                                WHERE a.sport_id=s.sport_id AND a.player_id=s.player_id
+                           )"""
+                )
+            cur.execute(
+                """WITH totals AS (
+                       SELECT a.player_id, SUM(a.games_total)::integer AS games
+                         FROM sport_appearances a
+                         JOIN sport_player_season_traits live
+                           ON live.sport_id=a.sport_id AND live.player_id=a.player_id AND live.season=%s
+                        WHERE a.sport_id=%s
+                        GROUP BY a.player_id
+                   )
+                   UPDATE sport_players_searchable s SET career_games=totals.games
+                     FROM totals
+                    WHERE s.sport_id=%s AND s.player_id=totals.player_id
+                      AND s.career_games IS DISTINCT FROM totals.games""",
+                (season, sport, sport),
+            )
             pg_execute_values(cur, """
                 INSERT INTO sport_player_images (sport_id, player_id, source_url, content_type)
                 VALUES (%s, %s, %s, %s)
@@ -961,6 +970,11 @@ def upload_compact(path: Path, sport: str, season: int, prune_live_staging: bool
                     career_assists=EXCLUDED.career_assists,
                     source=EXCLUDED.source,
                     updated_at=now()
+                WHERE (sport_player_traits.career_games, sport_player_traits.career_points,
+                       sport_player_traits.career_goals, sport_player_traits.career_assists)
+                      IS DISTINCT FROM
+                      (EXCLUDED.career_games, EXCLUDED.career_points,
+                       EXCLUDED.career_goals, EXCLUDED.career_assists)
                 """,
                 (sport, config["source"]),
             )
