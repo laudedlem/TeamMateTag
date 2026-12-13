@@ -3494,6 +3494,18 @@ function makeConnectionBar(sharedSeasons, allStrikes, showStrikes, linkMeta) {
     badge.className = `mode-tile-tag powerup-badge powerup-${powerupClass(linkMeta.powerup_key)}`;
     badge.textContent = linkMeta.powerup_label;
     seasons.appendChild(badge);
+    if (linkMeta.qualification) {
+      const qualification = document.createElement('span');
+      qualification.className = 'season-pill';
+      qualification.textContent = linkMeta.qualification;
+      seasons.appendChild(qualification);
+    }
+    for (const franchise of linkMeta.shared_franchises || []) {
+      const pill = document.createElement('span');
+      pill.className = 'season-pill';
+      pill.textContent = franchise.name;
+      seasons.appendChild(pill);
+    }
   }
   (sharedSeasons || []).forEach((s) => {
     const strikeRow = (allStrikes || []).find(
@@ -3504,9 +3516,9 @@ function makeConnectionBar(sharedSeasons, allStrikes, showStrikes, linkMeta) {
     const pill = document.createElement('span');
     pill.className = 'season-pill' + (burned ? ' burned' : '');
     const franchiseOnlyPowerupLink = linkMeta?.type === 'powerup';
-    if (showStrikes) {
+    if (showStrikes && !franchiseOnlyPowerupLink) {
       pill.innerHTML = `
-        ${escapeHtml(s.team_name)}${franchiseOnlyPowerupLink ? '' : ` ${escapeHtml(seasonText(s))}`}
+        ${escapeHtml(s.team_name)} ${escapeHtml(seasonText(s))}
         <span class="x-marks">
           <span class="x-mark ${count >= 1 ? 's' + Math.min(count, 3) : ''}"></span>
           <span class="x-mark ${count >= 2 ? 's' + Math.min(count, 3) : ''}"></span>
@@ -3591,8 +3603,11 @@ function renderMoveFeedback(m, g) {
         })
         .map((s) => `${s.team_name} ${seasonText(s)}`).join(', ');
       const lead = m.move_via_powerup
-        ? `${escapeHtml(m.powerup_label || 'Powerup')}: ${name}${ambig}.${(m.shared_seasons || []).length ? ' Linked Through:' : ' Powerup Link.'}`
+        ? `${name}${ambig}. ${escapeHtml(m.powerup_qualification || 'Powerup Link')}`
         : `${name}${ambig}. TeamMates on:`;
+      const linkPills = m.move_via_powerup
+        ? seasonPills(m.shared_franchises?.map((franchise) => ({ team_name: franchise.name })) || m.shared_seasons, { franchiseOnly: true })
+        : seasonPills(m.shared_seasons);
       const winNote = m.win_condition_hit
         ? `<br><span class="ok">${escapeHtml(m.win_condition_label)}: ${m.win_condition_progress}/${m.win_condition_target}${Number(m.win_condition_value || 0) > 0 ? ` (+${Number(m.win_condition_value || 0)}x)` : ''}</span>`
         : '';
@@ -3603,7 +3618,7 @@ function renderMoveFeedback(m, g) {
         ? `<br><span class="burn">${escapeHtml(m.win_condition_label)} Completed.</span>`
         : '';
       return activatedNotice +
-        `<span class="ok feedback-link-line">${lead} <span class="feedback-season-list">${seasonPills(m.shared_seasons, { franchiseOnly: !!m.move_via_powerup })}</span></span>` +
+        `<span class="ok feedback-link-line">${lead} <span class="feedback-season-list">${linkPills}</span></span>` +
         (newOut ? `<br><span class="burn">${outTerm} This Move: ${escapeHtml(newOut)}</span>` : '') +
         winNote +
         powerupWinBlock +
@@ -3618,9 +3633,6 @@ function renderMoveFeedback(m, g) {
       return `<span class="bad">${name}${ambig} Was Never a TeamMate of ${escapeHtml(prev)}.</span>`;
     }
     case 'blocked_by_burned': {
-      if (m.powerup_label) {
-        return `<span class="bad">${name}${ambig} qualifies for ${escapeHtml(m.powerup_label)}, but all eligible team-seasons have already been used three times. Pick another player.</span>`;
-      }
       const prev = g.chain[g.chain.length - 1].name;
       const allShared = m.shared_seasons.map((s) => `${s.team_name} ${seasonText(s)}`).join(', ');
       const out = m.burned_seasons.map((s) => `${s.team_name} ${seasonText(s)}`).join(', ');
@@ -4339,11 +4351,13 @@ function renderFrLineupBoard() {
   });
 }
 
+const PLAYOFF_LINK_RULE = 'After activating a player-naming Powerup, you can still play a normal teammate for the usual strikes. Or play a qualified non-teammate from a shared franchise: no strike or Win Condition progress.';
+
 function renderPowerupReferenceHtml() {
   if (isCrossSport() && game?.powerups?.your_powerups) {
     const rows = game.powerups.your_powerups;
     return `
-      <p class="muted">Each Playoffs Game gives both Players 1 use of every Powerup. Player-naming Powerups require a qualified Player from one of the top card's franchises; they do not need to be direct teammates.</p>
+      <p class="muted">Each player gets one use of every Powerup. ${PLAYOFF_LINK_RULE}</p>
       <div class="reference-key">
         ${rows.map((powerup) => `
           <div class="reference-row powerup-${powerupClass(powerup.key)}">
@@ -4420,7 +4434,7 @@ function renderPowerupReferenceHtml() {
   </table>`;
   if (!CURRENT_SPORT) {
     const allSports = ['baseball', 'basketball', 'football', 'hockey'];
-    return `<p class="muted">Playoffs adds Powerups and Win Conditions to the Head-to-Head Lineup Game. Player-naming Powerups require a qualified Player from one of the top card's franchises; they do not need to be direct TeamMates.</p>
+    return `<p class="muted">Each player gets one use of every Powerup. ${PLAYOFF_LINK_RULE}</p>
       <h3>Win Conditions</h3>${conditionTable}
       ${allSports.map((sportKey) => {
         const sportRowsForKey = sportRows[sportKey] || baseballRows;
@@ -4437,7 +4451,7 @@ function renderPowerupReferenceHtml() {
       }).join('')}`;
   }
   return `
-    <p class="muted">Each Playoffs Game gives both Players 1 use of every Powerup. Player-naming Powerups require a qualified Player from one of the top card's franchises; they do not need to be direct teammates.</p>
+    <p class="muted">Each player gets one use of every Powerup. ${PLAYOFF_LINK_RULE}</p>
     <h3>Win Conditions</h3>
     ${sportConditionTable}
     <h3>Powerups</h3>

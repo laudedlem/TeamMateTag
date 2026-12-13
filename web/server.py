@@ -77,7 +77,7 @@ SUPABASE_ANON_KEY = os.environ.get("SUPABASE_ANON_KEY")
 SUPABASE_SERVICE_ROLE_KEY = os.environ.get("SUPABASE_SERVICE_ROLE_KEY")
 PUBLIC_APP_URL = os.environ.get("PUBLIC_APP_URL")
 
-APP_VERSION = "0.6.41"
+APP_VERSION = "0.6.42"
 FRIEND_CHALLENGE_TTL_SECONDS = 30
 INTERNAL_AUTH_EMAIL_DOMAIN = "auth.teammatetag.com"
 HEADSHOT_AUDIT_TOKEN = os.environ.get("HEADSHOT_AUDIT_TOKEN", "")
@@ -392,35 +392,35 @@ PLAYOFF_POWERUPS = {
         "description": "Name a Player with a 40+ home run season. +5 seconds.",
         "kind": "skill",
         "bonus_seconds": 5.0,
-        "role": "batter",
+        "qualification": "40+ HR season",
     },
     "pine_tar": {
         "label": "Pine Tar",
         "description": "Name a Player with a 200+ strikeout season. +5 seconds.",
         "kind": "skill",
         "bonus_seconds": 5.0,
-        "role": "pitcher",
+        "qualification": "200+ strikeout season",
     },
     "bat_donut": {
         "label": "Bat Donut",
         "description": "Name a Silver Slugger. +5 seconds.",
         "kind": "skill",
         "bonus_seconds": 5.0,
-        "role": "any",
+        "qualification": "Silver Slugger",
     },
     "sunglasses": {
         "label": "Sunglasses",
         "description": "Name an All-Star. +5 seconds.",
         "kind": "skill",
         "bonus_seconds": 5.0,
-        "role": "any",
+        "qualification": "All-Star",
     },
     "backup_mitt": {
         "label": "Backup Mitt",
         "description": "Name a Gold-Glover. +5 seconds.",
         "kind": "skill",
         "bonus_seconds": 5.0,
-        "role": "any",
+        "qualification": "Gold Glove winner",
     },
     "abs": {
         "label": "ABS",
@@ -1946,15 +1946,6 @@ def _save_playoff_preference(conn, guest_id: str, value: str | None, sport: str 
     return preference
 
 
-def _playoff_player_role(conn, player_id: str) -> str:
-    row = conn.execute(
-        "SELECT COALESCE(primary_pos, '') FROM players WHERE player_id = %s",
-        (player_id,),
-    ).fetchone()
-    primary_pos = (row[0] or "").upper() if row else ""
-    return "pitcher" if primary_pos == "P" else "batter"
-
-
 def _playoff_powerup_state(blob: dict, viewer_guest_id: str | None) -> dict:
     def side_payload(side_key: str) -> list[dict]:
         keys = blob.get(f"{side_key}_powerup_keys")
@@ -2128,132 +2119,96 @@ def _apply_playoff_win_condition_hit(conn, blob: dict, player_id: str, mover_sid
     }
 
 
-def _resolve_pick(conn, raw: str | None = None, player_id: str | None = None) -> tuple[str | None, str | None, str | None, int]:
-    if (raw is None) == (player_id is None):
-        raise ValueError("pass exactly one of raw or player_id")
-    if raw is not None:
-        matches = find_player_by_name(PgEngineConn(conn), raw)
-        if not matches:
-            return None, None, None, 0
-        pid, display_name, disambiguation, _career_games = matches[0]
-        return pid, display_name, disambiguation, len(matches)
-    row = conn.execute(
-        "SELECT display_name, disambiguation FROM players_searchable WHERE player_id = %s",
-        (player_id,),
-    ).fetchone()
-    if not row:
-        return None, None, None, 0
-    return player_id, row[0], row[1], 1
-
-
-def _playoff_qualification_rows(conn, current_player_id: str, candidate_player_id: str, powerup_key: str):
-    return conn.execute(
-        """SELECT q.team_id, q.season, t.name
-             FROM player_powerup_qualifications q
-             JOIN teams t
-               ON t.team_id = q.team_id
-              AND t.season = q.season
-            WHERE q.player_id = %s
-              AND q.powerup_key = %s
-              AND q.season >= 2000
-              AND q.franchise_id IN (
-                    SELECT DISTINCT tm.franchise_id
-                      FROM appearances a
-                      JOIN teams tm
-                        ON tm.team_id = a.team_id
-                       AND tm.season = a.season
-                     WHERE a.player_id = %s AND a.season >= 2000
-              )
-            ORDER BY q.season, q.team_id""",
-        (candidate_player_id, powerup_key, current_player_id),
+def _playoff_shared_franchises(conn, sport: str, current_id: str, candidate_id: str) -> list[dict]:
+    if sport == "baseball":
+        appearances, teams, franchises, sport_join, scope = "appearances", "teams", "franchises", "", ""
+        params = (current_id, candidate_id)
+    else:
+        appearances, teams, franchises = "sport_appearances", "sport_teams", "sport_franchises"
+        sport_join, scope = "AND t.sport_id=a.sport_id", "AND a.sport_id=?"
+        params = (current_id, candidate_id, sport, sport)
+    franchise_scope = "AND f.sport_id=?" if scope else ""
+    rows = conn.execute(
+        f"""WITH played AS (
+                SELECT DISTINCT a.player_id, t.franchise_id
+                  FROM {appearances} a JOIN {teams} t
+                    ON t.team_id=a.team_id AND t.season=a.season {sport_join}
+                 WHERE a.player_id IN (?, ?) AND a.season >= 2000 AND a.games_total > 0 {scope}
+            )
+            SELECT f.franchise_id, f.name
+              FROM {franchises} f
+              JOIN played p ON p.franchise_id=f.franchise_id
+             WHERE 1=1 {franchise_scope}
+             GROUP BY f.franchise_id, f.name
+            HAVING COUNT(*)=2
+             ORDER BY f.name, f.franchise_id""",
+        params,
     ).fetchall()
+    return [{"franchise_id": key, "name": name} for key, name in rows]
 
 
-def _apply_playoff_powerup_move(conn, state: GameState, blob: dict,
-                                raw: str | None = None, player_id: str | None = None) -> dict | None:
+def _playoff_has_baseball_qualification(conn, candidate_id: str, powerup_key: str) -> bool:
+    # Achievement and shared franchise are independent requirements.
+    return conn.execute(
+        """SELECT 1 FROM player_powerup_qualifications
+            WHERE player_id=%s AND powerup_key=%s AND season >= 2000 LIMIT 1""",
+        (candidate_id, powerup_key),
+    ).fetchone() is not None
+
+
+def _append_playoff_powerup_link(state: GameState, blob: dict, payload: dict,
+                                franchises: list[dict], qualification: str) -> dict:
+    state.chain.append(payload["player_id"])
+    state.chain_names.append(payload["display_name"])
+    state.chain_shared_with_prev.append([])
+    meta = {"type": "powerup", "powerup_key": payload["powerup_key"], "powerup_label": payload["powerup_label"],
+            "shared_franchises": franchises, "qualification": qualification}
+    links = blob.setdefault("chain_link_meta", [])
+    links.extend([None] * (len(state.chain) - 1 - len(links)))
+    links.append(meta)
+    return {**payload, "outcome": "valid", "shared_seasons": [], "burned_seasons": [],
+            "shared_franchises": franchises, "powerup_qualification": qualification, "move_via_powerup": True}
+
+
+def _apply_playoff_powerup_move(conn, state: GameState, blob: dict, pick: MoveResult) -> dict | None:
     powerup_key = blob.get("active_turn_powerup")
-    if not powerup_key or powerup_key not in PLAYOFF_POWERUPS:
-        return None
-    pid, display_name, disambiguation, ambiguous_count = _resolve_pick(
-        conn, raw=raw if raw is not None else None, player_id=player_id,
-    )
-    if not pid:
-        return None
-    if pid in state.chain:
+    powerup = PLAYOFF_POWERUPS.get(powerup_key, {})
+    if powerup.get("kind") != "skill" or pick.outcome != MoveOutcome.NOT_TEAMMATE:
         return None
 
-    powerup = PLAYOFF_POWERUPS[powerup_key]
-    role_needed = powerup.get("role", "any")
-    candidate_role = _playoff_player_role(conn, pid)
-    if role_needed != "any" and candidate_role != role_needed:
-        return {
-            "outcome": "powerup_not_eligible",
-            "player_id": pid,
-            "display_name": display_name,
-            "disambiguation": disambiguation,
-            "ambiguous_count": ambiguous_count,
-            "powerup_key": powerup_key,
-            "powerup_label": powerup["label"],
-            "reason": f"{powerup['label']} only works on {role_needed}s.",
-        }
-
-    qualifying_rows = _playoff_qualification_rows(conn, state.current_player_id, pid, powerup_key)
-    if not qualifying_rows:
-        return {
-            "outcome": "powerup_not_eligible",
-            "player_id": pid,
-            "display_name": display_name,
-            "disambiguation": disambiguation,
-            "ambiguous_count": ambiguous_count,
-            "powerup_key": powerup_key,
-            "powerup_label": powerup["label"],
-            "reason": f"{display_name} is not a {powerup['label']} match for {state.current_player_name}.",
-        }
-
-    available = [(t, s, name) for t, s, name in qualifying_rows if not state.is_burned((t, s))]
-    if not available:
-        return {
-            "outcome": "blocked_by_burned",
-            "player_id": pid,
-            "display_name": display_name,
-            "disambiguation": disambiguation,
-            "ambiguous_count": ambiguous_count,
-            "powerup_key": powerup_key,
-            "powerup_label": powerup["label"],
-            "shared_seasons": [
-                {"team_id": t, "season": s, "team_name": name}
-                for t, s, name in qualifying_rows
-            ],
-            "burned_seasons": [
-                {"team_id": t, "season": s, "team_name": name}
-                for t, s, name in qualifying_rows
-            ],
-        }
-
-    team_id, season, team_name = available[0]
-    state.strikes[(team_id, season)] = state.strikes.get((team_id, season), 0) + 1
-    state.chain.append(pid)
-    state.chain_names.append(display_name)
-    state.chain_shared_with_prev.append([(team_id, season)])
-    chain_link_meta = list(blob.get("chain_link_meta") or [None] * (len(state.chain) - 1))
-    chain_link_meta.append({
-        "type": "powerup",
-        "powerup_key": powerup_key,
-        "powerup_label": powerup["label"],
-    })
-    blob["chain_link_meta"] = chain_link_meta
-    return {
-        "outcome": "valid",
+    pid, display_name = pick.player_id, pick.display_name
+    payload = {
         "player_id": pid,
         "display_name": display_name,
-        "disambiguation": disambiguation,
-        "ambiguous_count": ambiguous_count,
-        "shared_seasons": [{"team_id": team_id, "season": season, "team_name": team_name}],
-        "burned_seasons": [],
+        "disambiguation": pick.disambiguation,
+        "ambiguous_count": pick.ambiguous_count,
         "powerup_key": powerup_key,
         "powerup_label": powerup["label"],
-        "move_via_powerup": True,
     }
+    qualification = powerup["qualification"]
+    if not _playoff_has_baseball_qualification(conn, pid, powerup_key):
+        return {**payload, "outcome": "powerup_not_eligible", "reason": f"Required: {qualification}."}
+    franchises = _playoff_shared_franchises(PgEngineConn(conn), "baseball", state.current_player_id, pid)
+    if not franchises:
+        return {**payload, "outcome": "powerup_not_eligible",
+                "reason": f"{display_name} has not played for a franchise shared with {state.current_player_name}."}
+    return _append_playoff_powerup_link(state, blob, payload, franchises, qualification)
+
+
+def _playoff_online_move_payload(conn, sport: str, blob: dict, state: GameState,
+                                 raw: str = "", player_id: str | None = None) -> dict:
+    engine_conn = PgEngineConn(conn)
+    result = validate_and_apply_move(
+        state, engine_conn, raw_input=None if player_id else raw, player_id=player_id,
+        track_strikes=True, sport=_engine_sport(sport),
+    )
+    # Only a true non-teammate can use the escape. An out team-season stays out.
+    if blob.get("active_turn_powerup") and result.outcome == MoveOutcome.NOT_TEAMMATE:
+        escape = (_apply_playoff_powerup_move(conn, state, blob, result) if sport == "baseball"
+                  else _local_po_powerup_move(engine_conn, sport, state, blob, result))
+        if escape is not None:
+            return escape
+    return result_to_dict(result)
 
 
 def _friends_payload(conn, guest_id: str) -> dict:
@@ -5477,17 +5432,6 @@ def _local_po_status(sport: str, guest_id: str) -> dict:
     return {"status": "idle"}
 
 
-def _local_po_pick(conn: sqlite3.Connection, sport: str, raw: str, player_id: str | None) -> tuple[str | None, str | None, str | None, int]:
-    if player_id:
-        row = conn.execute("""SELECT p.display_name, p.disambiguation
-                              FROM sport_players_searchable p
-                              JOIN sport_players sp ON sp.sport_id=p.sport_id AND sp.player_id=p.player_id
-                             WHERE p.sport_id=? AND p.player_id=? AND sp.final_year >= 2000""", (sport, player_id)).fetchone()
-        return (player_id, row[0], row[1], 1) if row else (None, None, None, 0)
-    matches = find_player_by_name(conn, raw, sport=sport)
-    return (matches[0][0], matches[0][1], matches[0][2], len(matches)) if matches else (None, None, None, 0)
-
-
 def _local_po_stat_label(stat_key: str | None) -> str:
     labels = {
         "career_points": "career points",
@@ -5498,6 +5442,7 @@ def _local_po_stat_label(stat_key: str | None) -> str:
         "rushing_touchdowns": "rushing touchdowns",
         "receiving_touchdowns": "receiving touchdowns",
         "peak_rush_receiving_touchdowns": "rushing or receiving touchdowns in one season",
+        "peak_points": "points in one season",
         "career_sacks": "career sacks",
         "career_interceptions": "career interceptions",
         "career_games": "career games",
@@ -5520,84 +5465,44 @@ def _local_po_powerup_ineligible_reason(name: str, label: str, meta: dict, trait
     return f"{name} is not eligible for {label}."
 
 
-def _local_po_powerup_requires_franchise(meta: dict) -> bool:
-    return meta.get("requires_franchise", True) is not False
-
-
-def _local_po_powerup_move(conn: sqlite3.Connection, game: dict, raw: str, player_id: str | None) -> dict | None:
+def _local_po_powerup_move(conn: sqlite3.Connection, sport: str, state: GameState, game: dict, pick: MoveResult) -> dict | None:
     key = game.get("active_turn_powerup")
-    if not key:
-        return None
-    sport, state = game.get("sport"), game.get("state")
     powers = (LOCAL_PLAYOFF_CONFIG.get(sport) or {}).get("powerups") or {}
-    meta = powers.get(key)
-    if not sport or not state or not meta:
-        return None
-    label = meta.get("label") or "That Powerup"
-    candidate_id, name, disambiguation, ambiguous_count = _local_po_pick(conn, sport, raw, player_id)
-    if not candidate_id or candidate_id in state.chain:
-        return None
-    traits = _local_po_traits(conn, sport, candidate_id)
-    requires_franchise = _local_po_powerup_requires_franchise(meta)
-    eligible = True
+    meta = powers.get(key, {})
     kind = meta.get("kind")
+    if kind not in {"veteran", "stat", "same_position"} or pick.outcome != MoveOutcome.NOT_TEAMMATE:
+        return None
+    label = meta["label"]
+    candidate_id, name = pick.player_id, pick.display_name
+    payload = {"player_id": candidate_id, "display_name": name, "disambiguation": pick.disambiguation,
+               "ambiguous_count": pick.ambiguous_count, "powerup_key": key, "powerup_label": label}
+    traits = _local_po_traits(conn, sport, candidate_id)
     if kind == "veteran":
-        eligible = eligible and int(traits.get("career_games", 0)) >= int(meta.get("career_games") or 0)
+        games = int(traits.get("career_games", 0))
+        eligible = games >= meta["career_games"]
+        qualification = f"{games:,} career games"
     elif kind == "stat":
-        stat_key = meta.get("stat")
-        eligible = eligible and bool(stat_key) and int(traits.get(stat_key, 0)) >= int(meta.get("threshold") or 0)
-    elif kind == "position":
+        stat_key = meta["stat"]
+        value = int(traits.get(stat_key, 0))
+        eligible = value >= meta["threshold"]
+        if stat_key == "mvp_count":
+            qualification = "Hart Trophy winner" if sport == "hockey" else "MVP winner"
+        elif stat_key == "all_star_count":
+            qualification = "Pro Bowler" if sport == "football" else "All-Star"
+        else:
+            qualification = f"{value:,} {_local_po_stat_label(stat_key)}"
+    else:
         current_traits = _local_po_traits(conn, sport, state.current_player_id)
-        eligible = eligible and _local_position_group(sport, traits.get("position")) == _local_position_group(sport, current_traits.get("position"))
-    elif kind == "same_position":
-        current_traits = _local_po_traits(conn, sport, state.current_player_id)
-        eligible = eligible and bool(_local_position_tokens(traits.get("position")) & _local_position_tokens(current_traits.get("position")))
+        positions = _local_position_tokens(traits.get("position")) & _local_position_tokens(current_traits.get("position"))
+        eligible = bool(positions)
+        qualification = f"Same position ({'/'.join(sorted(positions))})"
     if not eligible:
-        return {"outcome": "powerup_not_eligible", "player_id": candidate_id, "display_name": name,
-                "disambiguation": disambiguation, "ambiguous_count": ambiguous_count, "powerup_key": key,
-                "powerup_label": label, "reason": _local_po_powerup_ineligible_reason(name, label, meta, traits)}
-    if not requires_franchise:
-        state.chain.append(candidate_id)
-        state.chain_names.append(name)
-        state.chain_shared_with_prev.append([])
-        chain_link_meta = list(game.get("chain_link_meta") or [None] * (len(state.chain) - 1))
-        chain_link_meta.append({"type": "powerup", "powerup_key": key, "powerup_label": label})
-        game["chain_link_meta"] = chain_link_meta
-        return {"outcome": "valid", "player_id": candidate_id, "display_name": name, "disambiguation": disambiguation,
-                "ambiguous_count": ambiguous_count, "shared_seasons": [], "burned_seasons": [],
-                "powerup_key": key, "powerup_label": label, "move_via_powerup": True}
-    rows = conn.execute(
-        """SELECT a.team_id, a.season FROM sport_appearances a JOIN sport_teams t
-               ON t.sport_id=a.sport_id AND t.team_id=a.team_id AND t.season=a.season
-             WHERE a.sport_id=? AND a.player_id=? AND a.season >= 2000
-               AND t.franchise_id IN (
-                   SELECT DISTINCT t2.franchise_id
-                     FROM sport_appearances a2 JOIN sport_teams t2
-                       ON t2.sport_id=a2.sport_id AND t2.team_id=a2.team_id AND t2.season=a2.season
-                    WHERE a2.sport_id=? AND a2.player_id=? AND a2.season >= 2000
-               )
-             ORDER BY a.season, a.team_id""",
-        (sport, candidate_id, sport, state.current_player_id),
-    ).fetchall()
-    if not rows:
-        return {"outcome": "powerup_not_eligible", "player_id": candidate_id, "display_name": name,
-                "disambiguation": disambiguation, "ambiguous_count": ambiguous_count, "powerup_key": key,
-                "powerup_label": label, "reason": f"{name} has not played for a franchise shared with {state.current_player_name}."}
-    available = [(team, season) for team, season in rows if not state.is_burned((team, season))]
-    if not available:
-        return {"outcome": "blocked_by_burned", "player_id": candidate_id, "display_name": name,
-                "disambiguation": disambiguation, "ambiguous_count": ambiguous_count, "powerup_key": key,
-                "powerup_label": label, "shared_seasons": [{"team_id": team, "season": season} for team, season in rows],
-                "burned_seasons": [{"team_id": team, "season": season} for team, season in rows]}
-    team, season = available[0]
-    state.strikes[(team, season)] = state.strikes.get((team, season), 0) + 1
-    state.chain.append(candidate_id); state.chain_names.append(name); state.chain_shared_with_prev.append([(team, season)])
-    chain_link_meta = list(game.get("chain_link_meta") or [None] * (len(state.chain) - 1))
-    chain_link_meta.append({"type": "powerup", "powerup_key": key, "powerup_label": label})
-    game["chain_link_meta"] = chain_link_meta
-    return {"outcome": "valid", "player_id": candidate_id, "display_name": name, "disambiguation": disambiguation,
-            "ambiguous_count": ambiguous_count, "shared_seasons": [{"team_id": team, "season": season}], "burned_seasons": [],
-            "powerup_key": key, "powerup_label": label, "move_via_powerup": True}
+        return {**payload, "outcome": "powerup_not_eligible", "reason": _local_po_powerup_ineligible_reason(name, label, meta, traits)}
+    franchises = _playoff_shared_franchises(conn, sport, state.current_player_id, candidate_id)
+    if not franchises:
+        return {**payload, "outcome": "powerup_not_eligible",
+                "reason": f"{name} has not played for a franchise shared with {state.current_player_name}."}
+    return _append_playoff_powerup_link(state, game, payload, franchises, qualification)
 
 
 @app.route("/api/local/<sport>/po/queue", methods=["POST"])
@@ -5681,8 +5586,8 @@ def local_po_move(sport: str):
             payload = {"outcome": direct.outcome.value, "player_id": direct.player_id, "display_name": direct.display_name, "disambiguation": direct.disambiguation, "ambiguous_count": direct.ambiguous_count, "shared_seasons": [{"team_id": t, "season": s} for t, s in direct.shared_seasons], "burned_seasons": [{"team_id": t, "season": s} for t, s in direct.burned_seasons]}
             if direct.outcome == MoveOutcome.VALID:
                 game["chain_link_meta"].append(None)
-            else:
-                power_move = _local_po_powerup_move(conn, game, raw, player_id)
+            elif direct.outcome == MoveOutcome.NOT_TEAMMATE:
+                power_move = _local_po_powerup_move(conn, sport, game["state"], game, direct)
                 if power_move: payload = power_move
             if payload["outcome"] == "valid":
                 key = game[f"{side}_win_condition_key"]
@@ -7641,22 +7546,12 @@ def po_move():
         if result.outcome == MoveOutcome.VALID:
             move_payload = result_to_dict(result)
             move_payload["move_via_powerup"] = False
-            active_key = blob.get("active_turn_powerup")
-            if active_key:
-                move_payload["powerup_key"] = active_key
-                move_payload["powerup_label"] = PLAYOFF_POWERUPS[active_key]["label"]
             chain_link_meta = list(blob.get("chain_link_meta") or [None] * (len(state.chain) - 1))
             if len(chain_link_meta) < len(state.chain):
                 chain_link_meta.append(None)
             blob["chain_link_meta"] = chain_link_meta
         else:
-            powerup_move = _apply_playoff_powerup_move(
-                conn,
-                state,
-                blob,
-                raw=raw if raw else None,
-                player_id=player_id,
-            )
+            powerup_move = _apply_playoff_powerup_move(conn, state, blob, result)
             move_payload = powerup_move or result_to_dict(result)
 
         blob.update(serialize_state(state))
@@ -10329,27 +10224,24 @@ def _bot_powerup_candidates(conn, sport: str, state: GameState, powerup_key: str
     if sport == "baseball" and powerup_key in PLAYOFF_POWERUPS and powerup_key not in {"abs", "quick_pitch"}:
         rows = conn.execute(
             """
+            WITH current_franchises AS (
+                SELECT DISTINCT t.franchise_id
+                  FROM appearances a JOIN teams t ON t.team_id=a.team_id AND t.season=a.season
+                 WHERE a.player_id=%s AND a.season >= 2000 AND a.games_total > 0
+            )
             SELECT ps.player_id, ps.display_name, ps.career_games
-              FROM player_powerup_qualifications q
-              JOIN players_searchable ps
-                ON ps.player_id=q.player_id
-             WHERE q.powerup_key=%s
-               AND q.season >= 2000
-               AND NOT (q.player_id = ANY(%s))
-               AND q.franchise_id IN (
-                    SELECT DISTINCT tm.franchise_id
-                      FROM appearances a
-                      JOIN teams tm
-                        ON tm.team_id=a.team_id
-                       AND tm.season=a.season
-                     WHERE a.player_id=%s
-                       AND a.season >= 2000
-               )
-             GROUP BY ps.player_id, ps.display_name, ps.career_games
-             ORDER BY COUNT(*) DESC, ps.career_games DESC, ps.player_id
+              FROM players_searchable ps
+             WHERE NOT (ps.player_id = ANY(%s))
+               AND EXISTS (SELECT 1 FROM player_powerup_qualifications q
+                            WHERE q.player_id=ps.player_id AND q.powerup_key=%s AND q.season >= 2000)
+               AND EXISTS (SELECT 1 FROM appearances a
+                            JOIN teams t ON t.team_id=a.team_id AND t.season=a.season
+                            JOIN current_franchises f ON f.franchise_id=t.franchise_id
+                           WHERE a.player_id=ps.player_id AND a.season >= 2000 AND a.games_total > 0)
+             ORDER BY ps.career_games DESC, ps.player_id
              LIMIT 1000
             """,
-            (powerup_key, chain, state.current_player_id),
+            (state.current_player_id, chain, powerup_key),
         ).fetchall()
         return _bot_ordered_candidates(rows, chain_length)[:260]
     if sport != "baseball":
@@ -10373,35 +10265,6 @@ def _bot_powerup_candidates(conn, sport: str, state: GameState, powerup_key: str
             if meta.get("kind") == "veteran":
                 threshold = int(meta.get("career_games") or 0)
                 trait_order = "ps.career_games" if sport == "football" else "COALESCE(NULLIF(pt.career_games, 0), ps.career_games)"
-            franchise_filter = ""
-            if _local_po_powerup_requires_franchise(meta):
-                franchise_filter = """
-                   AND EXISTS (
-                        SELECT 1
-                          FROM sport_appearances ca
-                          JOIN sport_teams ct
-                            ON ct.sport_id=ca.sport_id
-                           AND ct.team_id=ca.team_id
-                           AND ct.season=ca.season
-                         WHERE ca.sport_id=ps.sport_id
-                           AND ca.player_id=ps.player_id
-                           AND ca.season >= 2000
-                           AND ct.franchise_id IN (
-                                SELECT DISTINCT current_t.franchise_id
-                                  FROM sport_appearances current_a
-                                  JOIN sport_teams current_t
-                                    ON current_t.sport_id=current_a.sport_id
-                                   AND current_t.team_id=current_a.team_id
-                                   AND current_t.season=current_a.season
-                                 WHERE current_a.sport_id=ps.sport_id
-                                   AND current_a.player_id=%s
-                                   AND current_a.season >= 2000
-                           )
-                   )
-                """
-            params: tuple = (sport, chain, threshold)
-            if franchise_filter:
-                params = (sport, chain, state.current_player_id, threshold)
             rows = conn.execute(
                 f"""
                 SELECT ps.player_id, ps.display_name, ps.career_games
@@ -10415,7 +10278,28 @@ def _bot_powerup_candidates(conn, sport: str, state: GameState, powerup_key: str
                  WHERE ps.sport_id=%s
                    AND sp.final_year >= 2000
                    AND NOT (ps.player_id = ANY(%s))
-                   {franchise_filter}
+                   AND EXISTS (
+                        SELECT 1
+                          FROM sport_appearances ca
+                          JOIN sport_teams ct
+                            ON ct.sport_id=ca.sport_id
+                           AND ct.team_id=ca.team_id
+                           AND ct.season=ca.season
+                         WHERE ca.sport_id=ps.sport_id
+                           AND ca.player_id=ps.player_id
+                           AND ca.season >= 2000 AND ca.games_total > 0
+                           AND ct.franchise_id IN (
+                                SELECT DISTINCT current_t.franchise_id
+                                  FROM sport_appearances current_a
+                                  JOIN sport_teams current_t
+                                    ON current_t.sport_id=current_a.sport_id
+                                   AND current_t.team_id=current_a.team_id
+                                   AND current_t.season=current_a.season
+                                 WHERE current_a.sport_id=ps.sport_id
+                                   AND current_a.player_id=%s
+                                   AND current_a.season >= 2000 AND current_a.games_total > 0
+                           )
+                   )
                  GROUP BY ps.player_id, ps.display_name, ps.career_games, pt.career_points,
                           pt.career_goals, pt.career_assists, pt.career_games,
                           pt.all_star_count, pt.mvp_count
@@ -10423,7 +10307,7 @@ def _bot_powerup_candidates(conn, sport: str, state: GameState, powerup_key: str
                  ORDER BY {trait_order} DESC, ps.career_games DESC, ps.player_id
                  LIMIT 1000
                 """,
-                params,
+                (sport, chain, state.current_player_id, threshold),
             ).fetchall()
             return _bot_ordered_candidates(rows, chain_length)[:260]
     rows = _bot_candidate_rows(conn, sport, state.current_player_id, chain)
@@ -10434,28 +10318,22 @@ def _bot_powerup_candidates(conn, sport: str, state: GameState, powerup_key: str
 def _bot_try_powerup_move(conn, sport: str, blob: dict, state: GameState, powerup_key: str,
                           candidates: list[str] | None = None) -> dict | None:
     original_key = blob.get("active_turn_powerup")
-    missing_state = object()
-    original_state = blob.get("state", missing_state)
-    blob["state"] = state
     blob["active_turn_powerup"] = powerup_key
     moved = False
     try:
         for candidate_id in candidates if candidates is not None else _bot_powerup_candidates(conn, sport, state, powerup_key):
-            if sport == "baseball":
-                payload = _apply_playoff_powerup_move(conn, state, blob, player_id=candidate_id)
-            else:
-                payload = _local_po_powerup_move(PgEngineConn(conn), blob, raw="", player_id=candidate_id)
-            if payload and payload.get("outcome") == "valid":
+            payload = _playoff_online_move_payload(conn, sport, blob, state, player_id=candidate_id)
+            if payload.get("outcome") == "valid":
+                if not payload.get("move_via_powerup"):
+                    powers = PLAYOFF_POWERUPS if sport == "baseball" else LOCAL_PLAYOFF_CONFIG[sport]["powerups"]
+                    payload["activated_powerup_key"] = powerup_key
+                    payload["activated_powerup_label"] = powers[powerup_key]["label"]
                 moved = True
                 return payload
         return None
     finally:
         if not moved:
             blob["active_turn_powerup"] = original_key
-        if original_state is missing_state:
-            blob.pop("state", None)
-        else:
-            blob["state"] = original_state
 
 
 def _bot_activate_powerup(conn, sport: str, blob: dict, state: GameState, side: str) -> dict | None:
@@ -10656,12 +10534,6 @@ def _sport_online_maybe_advance_bot(conn, game_id: str, blob: dict, state: GameS
             powerup_notice = blob.pop("pending_powerup_notice", None)
             result = _bot_choose_move(conn, sport, mode, blob, bot_side, state)
             payload = result_to_dict(result) if result else None
-            if mode == "po" and result and result.outcome != MoveOutcome.VALID:
-                if sport == "baseball":
-                    alternate = _apply_playoff_powerup_move(conn, state, blob, player_id=result.player_id)
-                else:
-                    alternate = _local_po_powerup_move(PgEngineConn(conn), blob, raw="", player_id=result.player_id)
-                payload = alternate or payload
         if not payload or payload.get("outcome") != "valid":
             _schedule_bot_timeout_loss(blob)
         else:
@@ -11100,24 +10972,8 @@ def sport_online_move(sport: str, mode: str):
             _sport_online_save(conn, gid, blob)
             return jsonify(_sport_online_state(conn, gid, blob, state, guest))
         player_id, raw = (data.get("player_id") or "").strip() or None, (data.get("raw") or "").strip()
-        active_powerup = mode == "po" and bool(blob.get("active_turn_powerup"))
-        if active_powerup:
-            # An activated Powerup is an escape route, not a normal teammate
-            # guess with a fallback. Resolve it first even when the candidate
-            # also happens to be a conventional teammate, so it consistently
-            # uses franchise eligibility and never advances a Win Condition.
-            if sport == "baseball":
-                payload = _apply_playoff_powerup_move(
-                    conn, state, blob, raw=raw if raw else None, player_id=player_id,
-                )
-            else:
-                payload = _local_po_powerup_move(PgEngineConn(conn), blob, raw, player_id)
-            if payload is None:
-                result = validate_and_apply_move(
-                    state, PgEngineConn(conn), raw_input=None if player_id else raw,
-                    player_id=player_id, track_strikes=True, sport=_engine_sport(sport),
-                )
-                payload = result_to_dict(result)
+        if mode == "po":
+            payload = _playoff_online_move_payload(conn, sport, blob, state, raw=raw, player_id=player_id)
         else:
             result = validate_and_apply_move(
                 state,
