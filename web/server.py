@@ -77,7 +77,7 @@ SUPABASE_ANON_KEY = os.environ.get("SUPABASE_ANON_KEY")
 SUPABASE_SERVICE_ROLE_KEY = os.environ.get("SUPABASE_SERVICE_ROLE_KEY")
 PUBLIC_APP_URL = os.environ.get("PUBLIC_APP_URL")
 
-APP_VERSION = "0.6.36"
+APP_VERSION = "0.6.37"
 FRIEND_CHALLENGE_TTL_SECONDS = 30
 INTERNAL_AUTH_EMAIL_DOMAIN = "auth.teammatetag.com"
 HEADSHOT_AUDIT_TOKEN = os.environ.get("HEADSHOT_AUDIT_TOKEN", "")
@@ -9337,6 +9337,10 @@ def _build_film_review_puzzle_with_history(conn, sport: str, puzzle_day: date, u
     generator_banned_players = set() if sport == "football" else banned_players
     last_error: Exception | None = None
     for salt in range(12):
+        # Sparse positions can exhaust the recent pool. Keep the same-game
+        # requirements and use fresh pairings even when a player reappears.
+        opening_ban = banned_opening_players if salt < 4 else set()
+        player_ban = generator_banned_players if salt < 4 else set()
         seed_suffix = "" if salt == 0 else f"alt{salt}"
         try:
             if sport == "baseball":
@@ -9344,8 +9348,8 @@ def _build_film_review_puzzle_with_history(conn, sport: str, puzzle_day: date, u
                     conn,
                     puzzle_day,
                     seed_suffix=seed_suffix,
-                    banned_opening_players=banned_opening_players,
-                    banned_players=generator_banned_players,
+                    banned_opening_players=opening_ban,
+                    banned_players=player_ban,
                     banned_adjacent_pairs=banned_adjacent_pairs,
                 )
             else:
@@ -9355,8 +9359,9 @@ def _build_film_review_puzzle_with_history(conn, sport: str, puzzle_day: date, u
                     unit=unit,
                     puzzle_day=puzzle_day,
                     seed_suffix=seed_suffix,
-                    banned_opening_players=banned_opening_players,
-                    banned_players=generator_banned_players,
+                    attempts=70,
+                    banned_opening_players=opening_ban,
+                    banned_players=player_ban,
                     banned_adjacent_pairs=banned_adjacent_pairs,
                 )
                 puzzle = {

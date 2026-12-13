@@ -220,8 +220,22 @@ def _eligible(conn: sqlite3.Connection, sport: str, slot: str) -> dict[str, int]
 
 def _candidate_links(conn: sqlite3.Connection, sport: str, player_id: str,
                      eligible: dict[str, int], used_players: set[str],
-                     used_links: set[tuple[str, int]]) -> list[tuple[str, tuple[str, int]]]:
+                     used_links: set[tuple[str, int]],
+                     packed_cache: dict[str, list[tuple[str, str, int]]] | None = None,
+                     ) -> list[tuple[str, tuple[str, int]]]:
     _career_floor, modern_final_year = QUALITY_FLOORS[sport]
+    if packed_cache is not None:
+        if player_id not in packed_cache:
+            packed_cache[player_id] = _packed_film_neighbors(conn, sport, player_id, modern_final_year)
+        by_candidate: dict[str, list[tuple[str, int]]] = {}
+        for candidate, team, season in packed_cache[player_id]:
+            if candidate in eligible and candidate not in used_players:
+                by_candidate.setdefault(candidate, []).append((team, season))
+        options = []
+        for candidate, links in by_candidate.items():
+            if len(links) <= MAX_FILM_REVIEW_LINKS and (link := _preferred_link(links, used_links)):
+                options.append((candidate, link))
+        return sorted(options, key=lambda item: (eligible[item[0]], item[1][1]), reverse=True)
     if _table_exists(conn, "teammate_team_seasons") and _table_exists(conn, "compact_player_keys"):
         key_row = conn.execute(
             "SELECT player_key FROM compact_player_keys WHERE scope=? AND player_id=?",
@@ -519,6 +533,27 @@ def _pair_key(first: str, second: str) -> tuple[str, str]:
     return tuple(sorted((first, second)))
 
 
+def _packed_film_neighbors(conn, sport: str, player_id: str, first_year: int) -> list[tuple[str, str, int]]:
+    return conn.execute(
+        """SELECT other.player_id, team.team_id, team.season
+             FROM compact_player_keys seed
+             JOIN compact_teammate_adjacency adjacency USING (player_key)
+            CROSS JOIN LATERAL unnest(adjacency.edge_codes) AS edge(code)
+             JOIN compact_player_keys other ON other.player_key=(edge.code >> 32)
+             JOIN compact_team_keys team ON team.team_key=(edge.code & 4294967295)
+             JOIN sport_players p ON p.sport_id=other.scope AND p.player_id=other.player_id
+            WHERE seed.scope=? AND seed.player_id=? AND team.season>=?
+              AND NOT (seed.scope='football' AND team.season>=2025
+                       AND p.debut_year IS NOT NULL AND p.debut_year<=team.season-4
+                       AND NOT EXISTS (
+                           SELECT 1 FROM sport_appearances a
+                            WHERE a.sport_id=p.sport_id AND a.player_id=p.player_id
+                              AND a.season BETWEEN team.season-2 AND team.season-1
+                       ))""",
+        (sport, player_id, first_year),
+    ).fetchall()
+
+
 def generate(conn: sqlite3.Connection, sport: str, puzzle_day: date | None = None,
              attempts: int = 300, unit: str | None = None, seed_suffix: str = "",
              banned_opening_players: set[str] | None = None,
@@ -545,6 +580,7 @@ def generate(conn: sqlite3.Connection, sport: str, puzzle_day: date | None = Non
     banned_opening_players = banned_opening_players or set()
     banned_players = banned_players or set()
     banned_adjacent_pairs = banned_adjacent_pairs or set()
+    packed_cache = {} if hasattr(conn, "_conn") and _table_exists(conn, "compact_teammate_adjacency") else None
 
     for _ in range(attempts):
         starters = [
@@ -564,6 +600,8 @@ def generate(conn: sqlite3.Connection, sport: str, puzzle_day: date | None = Non
                 for player_id in sorted(pools[slots[0]], key=pools[slots[0]].get, reverse=True)
                 if player_id not in banned_players
             ]
+        if not starters:
+            raise RuntimeError(f"{sport} has no eligible Film Review starter")
         deck = [rng.choice(starters[:min(12, len(starters))])]
         links: list[tuple[str, int]] = []
         used_players, used_links = {deck[0]}, set()
@@ -571,7 +609,9 @@ def generate(conn: sqlite3.Connection, sport: str, puzzle_day: date | None = Non
         failed = False
         for slot_index, slot in enumerate(slots[1:], 1):
             choices = [
-                item for item in _candidate_links(conn, sport, deck[-1], pools[slot], used_players, used_links)
+                item for item in _candidate_links(
+                    conn, sport, deck[-1], pools[slot], used_players, used_links, packed_cache
+                )
                 if _pair_key(deck[-1], item[0]) not in banned_adjacent_pairs
                    and not (slot_index == 1 and item[0] in banned_opening_players)
                    and not (slot_index == 1 and item[0] not in recent_players)

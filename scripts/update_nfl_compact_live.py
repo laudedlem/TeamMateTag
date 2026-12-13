@@ -378,6 +378,23 @@ def upload_compact(path: Path, season: int, prune_live_staging: bool) -> dict[st
                     else:
                         updates = ", ".join(f"{col}=EXCLUDED.{col}" for col in cols if col not in {"sport_id", "player_id", "team_id", "season", "position"})
                     copy_rows(cur, f"INSERT INTO {table} ({', '.join(cols)}) VALUES ({placeholders}) ON CONFLICT {conflict} DO UPDATE SET {updates}", rows)
+            cur.execute(
+                """WITH totals AS (
+                       SELECT a.player_id, SUM(a.games_total)::integer AS games
+                         FROM sport_appearances a
+                        WHERE a.sport_id='football'
+                          AND EXISTS (
+                              SELECT 1 FROM sport_appearances live
+                               WHERE live.sport_id=a.sport_id AND live.player_id=a.player_id AND live.season=%s
+                          )
+                        GROUP BY a.player_id
+                   )
+                   UPDATE sport_players_searchable s SET career_games=totals.games
+                     FROM totals
+                    WHERE s.sport_id='football' AND s.player_id=totals.player_id
+                      AND s.career_games IS DISTINCT FROM totals.games""",
+                (season,),
+            )
             # A preseason catalog alias may share a PFR external ID with a
             # regular-season NFL identifier. Keep only the ID that has actual
             # snap appearances searchable; the alias is never game-eligible.
