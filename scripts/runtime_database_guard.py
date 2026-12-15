@@ -7,6 +7,13 @@ import os
 DEFAULT_MAX_DATABASE_MIB = 350
 
 
+def lock_runtime_publish(cur) -> None:
+    # Transaction-scoped: safe with the pooler and automatically released on errors.
+    if not cur.execute("SELECT pg_try_advisory_xact_lock(791653840)").fetchone()[0]:
+        raise RuntimeError("Another TeamMateTag sports publisher is active; retry after it finishes")
+    enforce_runtime_database_limit(cur)
+
+
 def enforce_runtime_database_limit(cur) -> str:
     """Return the database size or raise before the caller commits its update."""
     raw_limit = os.environ.get("TEAMMATETAG_MAX_DATABASE_MIB", str(DEFAULT_MAX_DATABASE_MIB))

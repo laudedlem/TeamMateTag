@@ -12,9 +12,7 @@ on:
         required: false
         default: false
         type: boolean
-  schedule:
-    # A full hour after NHL; offseason runs are no-ops.
-    - cron: "37 12 * * *"
+  # Recovery only. The daily publisher runs on the persistent raw-data host.
 
 jobs:
   update-nba-compact-live-data:

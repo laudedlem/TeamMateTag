@@ -12,10 +12,7 @@ on:
         required: false
         default: false
         type: boolean
-  schedule:
-    # Daily compact-runtime sweep: 05:15 CDT / 04:15 CST. This catches every
-    # completed game from the prior day without overlapping the other leagues.
-    - cron: "15 10 * * *"
+  # Recovery only. The daily publisher runs on the persistent raw-data host.
 
 jobs:
   update-mlb-compact-live-data:

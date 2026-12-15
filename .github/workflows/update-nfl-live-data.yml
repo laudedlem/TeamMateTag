@@ -7,11 +7,7 @@ on:
         description: NFL season start year, for example 2026 for the 2026 season
         required: false
         type: string
-  schedule:
-    # Runs a full hour after NBA. Daily polling covers Thursday, Sunday,
-    # Monday, and unusual NFL game days as soon as nflverse posts snap counts;
-    # an unavailable source remains a cheap no-op.
-    - cron: "47 13 * * *"
+  # Recovery only. The daily publisher runs on the persistent raw-data host.
 
 jobs:
   update-nfl-compact-live-data:

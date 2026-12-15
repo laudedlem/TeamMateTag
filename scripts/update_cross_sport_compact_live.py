@@ -35,7 +35,8 @@ sys.path.insert(0, str(ROOT / "scripts"))
 
 from name_normalize import sport_search_key  # noqa: E402
 from compact_adjacency import replace_live_season_proofs, uses_compact_adjacency  # noqa: E402
-from runtime_database_guard import enforce_runtime_database_limit  # noqa: E402
+from runtime_database_guard import enforce_runtime_database_limit, lock_runtime_publish  # noqa: E402
+from daily_league_honors import apply_live_honors  # noqa: E402
 
 import live_nba_client as nba_live  # noqa: E402
 import live_nhl_client as nhl_live  # noqa: E402
@@ -646,7 +647,18 @@ def refresh_local_search(conn: sqlite3.Connection, sport: str) -> None:
     )
 
 
-def collect_local(path: Path, sport: str, season: int, start: date, end: date, reset_season: bool) -> tuple[int, int]:
+def collect_local(path: Path, sport: str, season: int, start: date, end: date, reset_season: bool,
+                  *, only_missing: bool = False, workers: int = 1) -> tuple[int, int]:
+    games = scheduled(sport, start, end, season)
+    if only_missing and path.exists():
+        with sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True) as cached:
+            known = {row[0] for row in cached.execute(
+                "SELECT game_id FROM sport_live_game_imports WHERE sport_id=? AND season=? AND row_count>0",
+                (sport, season),
+            )}
+        games = [game for game in games if str(game["id"]) not in known]
+    if only_missing and not games:
+        return 0, 0
     path.parent.mkdir(parents=True, exist_ok=True)
     config = SPORTS[sport]
     conn = sqlite3.connect(path)
@@ -666,26 +678,31 @@ def collect_local(path: Path, sport: str, season: int, start: date, end: date, r
                 "sport_teammate_stint_coverage",
             ):
                 conn.execute(f"DELETE FROM {table} WHERE sport_id=? AND season=?", (sport, season))
-        games = scheduled(sport, start, end, season)
+        def fetch(game):
+            if sport == "basketball":
+                return nba_appearances(game, player_map, name_map)
+            return nhl_appearances(game, canonical_names)
+
         imported_games = 0
         imported_rows = 0
-        for index, game in enumerate(games, 1):
-            if sport == "basketball":
-                rows, teams, status = nba_appearances(game, player_map, name_map)
-            else:
-                rows, teams, status = nhl_appearances(game, canonical_names)
-            count = upsert_local_game(conn, sport, config["source"], game, rows, teams, status)
-            if count:
+        from concurrent.futures import ThreadPoolExecutor
+
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            for index, (game, result) in enumerate(zip(games, pool.map(fetch, games)), 1):
+                rows, teams, status = result
+                if len({row.team_id for row in rows if row.team_id in teams
+                        and not is_exhibition_team(sport, row.team_id, row.team_name)}) != 2:
+                    raise RuntimeError(f"Incomplete {sport} box score for final game {game['id']}")
+                count = upsert_local_game(conn, sport, config["source"], game, rows, teams, status)
                 imported_games += 1
                 imported_rows += count
-            if index == 1 or index == len(games) or index % 25 == 0:
-                print(f"  local {sport} {season}: {index:>4}/{len(games)} schedule games; {imported_rows:,} appearances", flush=True)
-            if index % 25 == 0:
-                conn.commit()
+                if index == 1 or index == len(games) or index % 25 == 0:
+                    print(f"  local {sport} {season}: {index:>4}/{len(games)} schedule games; {imported_rows:,} appearances", flush=True)
         if imported_games:
             rebuild_local(conn, sport, season, config["source"])
         conn.commit()
-        conn.execute("VACUUM")
+        if reset_season:
+            conn.execute("VACUUM")
         return imported_games, imported_rows
     finally:
         conn.close()
@@ -779,6 +796,7 @@ def upload_compact(path: Path, sport: str, season: int, prune_live_staging: bool
     with psycopg.connect(database_url, autocommit=False, prepare_threshold=None) as conn:
         with conn.cursor() as cur:
             cur.execute("SET LOCAL statement_timeout = '20min'")
+            lock_runtime_publish(cur)
             cur.execute(
                 """
                 INSERT INTO sports (sport_id, display_name, league_name, active, first_season, last_season)
@@ -856,8 +874,8 @@ def upload_compact(path: Path, sport: str, season: int, prune_live_staging: bool
                     disambiguation=EXCLUDED.disambiguation,
                     search_key=EXCLUDED.search_key,
                     last_key=EXCLUDED.last_key,
-                    career_games=EXCLUDED.career_games,
-                    teammate_count=EXCLUDED.teammate_count
+                    career_games=GREATEST(sport_players_searchable.career_games,EXCLUDED.career_games),
+                    teammate_count=GREATEST(sport_players_searchable.teammate_count,EXCLUDED.teammate_count)
                 """, searchable)
             if sport == "basketball":
                 # Keep old IDs available to saved games, but remove superseded
@@ -1012,6 +1030,7 @@ def upload_compact(path: Path, sport: str, season: int, prune_live_staging: bool
             cur.execute("ANALYZE sport_appearances")
             cur.execute("ANALYZE sport_player_stints")
             cur.execute("ANALYZE compact_teammate_adjacency" if uses_compact_adjacency(cur) else "ANALYZE compact_sport_teammates")
+            honors_added = apply_live_honors(cur, sport)
             db_size = enforce_runtime_database_limit(cur)
         conn.commit()
     return {
@@ -1024,6 +1043,7 @@ def upload_compact(path: Path, sport: str, season: int, prune_live_staging: bool
         "removed_live_player_games": removed_player_games,
         "removed_live_games": removed_games,
         "database_size": str(db_size),
+        "honors_added": honors_added,
     }
 
 
@@ -1034,6 +1054,7 @@ def main() -> int:
     parser.add_argument("--start-date", type=lambda value: datetime.strptime(value, "%Y-%m-%d").date())
     parser.add_argument("--end-date", type=lambda value: datetime.strptime(value, "%Y-%m-%d").date())
     parser.add_argument("--backfill-days", type=int, default=4)
+    parser.add_argument("--workers", type=int, default=1)
     parser.add_argument("--season-to-date", action="store_true")
     parser.add_argument("--output", type=Path)
     parser.add_argument("--reset-season", action="store_true")
@@ -1066,7 +1087,7 @@ def main() -> int:
         print(f"{args.sport} compact live local reuse {season}: {output}")
     else:
         print(f"{args.sport} compact live local build {season}: {start} through {end}")
-        collect_local(output, args.sport, season, start, end, reset)
+        collect_local(output, args.sport, season, start, end, reset, workers=args.workers)
     summary = local_summary(output, args.sport, season)
     print(f"local output: {output}")
     print(f"local size: {db_size_mb(output):.1f} MB")

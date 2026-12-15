@@ -153,7 +153,7 @@ def fetch_game_appearances(
     name_map: dict[str, tuple[str, str | None]],
 ) -> tuple[list[LiveAppearance], dict[str, str]]:
     game_id = str(event["id"])
-    game_day = parse_date((event.get("date") or "")[:10])
+    game_day = datetime.fromisoformat(event["date"].replace("Z", "+00:00")).astimezone(EASTERN).date()
     season = int((event.get("season") or {}).get("year") or 0) - 1
     summary = get_json("/summary", {"event": game_id})
     appearances: list[LiveAppearance] = []

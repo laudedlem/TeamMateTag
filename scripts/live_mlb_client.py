@@ -8,6 +8,11 @@ from zoneinfo import ZoneInfo
 
 import requests
 
+if __package__:
+    from .mlb_team_ids import canonical_team_id
+else:
+    from mlb_team_ids import canonical_team_id
+
 
 API = "https://statsapi.mlb.com/api/v1"
 SOURCE = "mlb_statsapi_game_log"
@@ -62,6 +67,8 @@ def season_start(season: int) -> date:
 
 def is_final_game(game: dict[str, Any]) -> bool:
     status = game.get("status", {})
+    if status.get("detailedState") in {"Cancelled", "Postponed"}:
+        return False
     return (
         status.get("codedGameState") in FINAL_STATUS_CODES
         or status.get("statusCode") in FINAL_STATUS_CODES
@@ -81,15 +88,17 @@ def scheduled_games(start: date, end: date) -> list[dict[str, Any]]:
             "hydrate": "team",
         },
     )
-    games: list[dict[str, Any]] = []
+    games: dict[int, dict[str, Any]] = {}
     for day in data.get("dates", []):
-        games.extend(day.get("games", []))
-    return [game for game in games if game.get("gameType") == "R" and is_final_game(game)]
+        for game in day.get("games", []):
+            if game.get("gameType") == "R" and is_final_game(game):
+                games[game["gamePk"]] = game
+    return list(games.values())
 
 
 def team_id(team: dict[str, Any]) -> str:
     abbr = (team.get("abbreviation") or team.get("teamCode") or "").upper()
-    return TEAM_ID_OVERRIDES.get(abbr, abbr)
+    return canonical_team_id(TEAM_ID_OVERRIDES.get(abbr, abbr))
 
 
 def split_name(person: dict[str, Any]) -> tuple[str | None, str | None]:

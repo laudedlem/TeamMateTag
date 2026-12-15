@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import json
 import io
 import sqlite3
 import sys
@@ -152,6 +153,7 @@ def load_player_registry(refresh: bool = False) -> tuple[dict[str, str], dict[st
 
 
 def build(args: argparse.Namespace) -> None:
+    allowed_games = set(json.loads(args.allowed_games_json)) if args.allowed_games_json else None
     pfr_to_player_id, registry = load_player_registry(args.refresh)
     args.output.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(args.output)
@@ -168,7 +170,7 @@ def build(args: argparse.Namespace) -> None:
     stored_rows = 0
     for season in range(args.season_start, args.season_end + 1):
         path = SNAP_CACHE / f"snap_counts_{season}.csv"
-        download(SNAP_URL.format(season=season), path, args.refresh)
+        download(SNAP_URL.format(season=season), path, args.refresh and not args.cached_snaps)
         season_rows = 0
         season_games = set()
         with path.open(encoding="utf-8-sig", newline="") as handle:
@@ -186,6 +188,8 @@ def build(args: argparse.Namespace) -> None:
                 if not pfr:
                     continue
                 game_id = (row.get("game_id") or "").strip()
+                if allowed_games is not None and game_id not in allowed_games:
+                    continue
                 team = (row.get("team") or "").strip().upper()
                 if not game_id or not team:
                     continue
@@ -321,6 +325,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--season-end", type=int, default=2025)
     parser.add_argument("--output", type=Path, default=DEFAULT_OUTPUT)
     parser.add_argument("--refresh", action="store_true")
+    parser.add_argument("--cached-snaps", action="store_true", help="Reuse the already validated local snap download")
+    parser.add_argument("--allowed-games-json", help="Filter to this JSON list of completed game IDs")
     args = parser.parse_args(argv)
     build(args)
     return 0

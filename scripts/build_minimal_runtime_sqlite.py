@@ -20,6 +20,13 @@ import zipfile
 from collections import Counter, defaultdict
 from pathlib import Path
 
+if __package__:
+    from .mlb_season_awards import read_season_awards
+    from .daily_league_honors import apply_local_honors
+else:
+    from mlb_season_awards import read_season_awards
+    from daily_league_honors import apply_local_honors
+
 
 ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_OUTPUT = ROOT / "raw" / "runtime_compact" / "teammatetag_runtime_minimal.sqlite"
@@ -122,14 +129,23 @@ def attach(conn: sqlite3.Connection) -> None:
     conn.execute("ATTACH DATABASE ? AS baseball", (str(BASEBALL_DB),))
     conn.execute("ATTACH DATABASE ? AS sportcat", (str(SPORT_CATALOG_DB),))
     conn.execute("ATTACH DATABASE ? AS mlbraw", (str(MLB_PROOFS_DB),))
-    for index, live_db in enumerate(sorted(MLB_LIVE_RUNTIME_DIR.glob("mlb_live_*.sqlite"))):
-        conn.execute(f"ATTACH DATABASE ? AS mlblive{index}", (str(live_db),))
+    mlb_live = current_live_file(MLB_LIVE_RUNTIME_DIR, "mlb")
+    if mlb_live:
+        conn.execute("ATTACH DATABASE ? AS mlblive0", (str(mlb_live),))
     for sport, folder in SPORT_LIVE_RUNTIME_DIRS.items():
-        for index, live_db in enumerate(sorted(folder.glob(f"{sport}_live_*.sqlite"))):
-            conn.execute(f"ATTACH DATABASE ? AS {sport}live{index}", (str(live_db),))
+        live_db = current_live_file(folder, sport)
+        if live_db:
+            conn.execute(f"ATTACH DATABASE ? AS {sport}live0", (str(live_db),))
     conn.execute("ATTACH DATABASE ? AS nbaraw", (str(NBA_PROOFS_DB),))
     conn.execute("ATTACH DATABASE ? AS nhlraw", (str(NHL_PROOFS_DB),))
     conn.execute("ATTACH DATABASE ? AS nflrt", (str(NFL_RUNTIME_DB),))
+
+
+def current_live_file(folder: Path, prefix: str) -> Path | None:
+    # Audit/catch-up copies are not runtime sources. Historical seasons remain
+    # in the offline archives; SQLite permits only ten simultaneous sources.
+    return max((path for path in folder.glob(f"{prefix}_live_*.sqlite")
+                if re.fullmatch(fr"{prefix}_live_\d{{4}}", path.stem)), default=None)
 
 
 def create_schema(conn: sqlite3.Connection) -> None:
@@ -420,18 +436,21 @@ def copy_baseball_catalog(conn: sqlite3.Connection) -> None:
               FROM {live_schema}.teams;
 
             INSERT OR REPLACE INTO runtime_player_team_seasons
-            SELECT 'baseball', player_id, team_id, season, games_total,
-                   games_pitched, games_batted
-              FROM {live_schema}.appearances;
+            SELECT 'baseball', COALESCE(c.player_id, a.player_id), a.team_id, a.season, a.games_total,
+                   a.games_pitched, a.games_batted
+              FROM {live_schema}.appearances a
+              JOIN {live_schema}.players p ON p.player_id=a.player_id
+              LEFT JOIN baseball.players c ON c.mlbam_id=p.mlbam_id AND c.player_id NOT GLOB 'mlbam_*';
             """
         )
         live_rows = conn.execute(
             f"""
-            SELECT p.player_id, p.mlbam_id, p.name_first, p.name_last,
+            SELECT COALESCE(c.player_id, p.player_id), p.mlbam_id, p.name_first, p.name_last,
                    p.debut_year, p.final_year, p.primary_pos, s.display_name,
                    s.search_key, s.last_key, s.career_games, s.teammate_count
               FROM {live_schema}.players p
               LEFT JOIN {live_schema}.players_searchable s ON s.player_id = p.player_id
+              LEFT JOIN baseball.players c ON c.mlbam_id=p.mlbam_id AND c.player_id NOT GLOB 'mlbam_*'
              WHERE EXISTS (
                    SELECT 1 FROM {live_schema}.appearances a
                     WHERE a.player_id = p.player_id
@@ -447,9 +466,9 @@ def copy_baseball_catalog(conn: sqlite3.Connection) -> None:
             VALUES ('baseball', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(scope, player_id) DO UPDATE SET
                 external_id = COALESCE(excluded.external_id, runtime_players.external_id),
-                display_name = excluded.display_name,
-                first_name = COALESCE(excluded.first_name, runtime_players.first_name),
-                last_name = COALESCE(excluded.last_name, runtime_players.last_name),
+                display_name = runtime_players.display_name,
+                first_name = COALESCE(runtime_players.first_name, excluded.first_name),
+                last_name = COALESCE(runtime_players.last_name, excluded.last_name),
                 debut_year = COALESCE(runtime_players.debut_year, excluded.debut_year),
                 final_year = CASE
                     WHEN runtime_players.final_year IS NULL THEN excluded.final_year
@@ -458,8 +477,8 @@ def copy_baseball_catalog(conn: sqlite3.Connection) -> None:
                     ELSE runtime_players.final_year
                 END,
                 primary_pos = COALESCE(runtime_players.primary_pos, excluded.primary_pos),
-                search_key = COALESCE(NULLIF(excluded.search_key, ''), runtime_players.search_key),
-                last_key = COALESCE(NULLIF(excluded.last_key, ''), runtime_players.last_key),
+                search_key = COALESCE(NULLIF(runtime_players.search_key, ''), excluded.search_key),
+                last_key = COALESCE(NULLIF(runtime_players.last_key, ''), excluded.last_key),
                 career_games = MAX(runtime_players.career_games, excluded.career_games),
                 teammate_count = MAX(runtime_players.teammate_count, excluded.teammate_count)
             """,
@@ -667,6 +686,10 @@ def copy_live_cross_sport(conn: sqlite3.Connection, sport: str, source_schema: s
                AND season >= 2000;
             """
         )
+        if source_table_exists(conn, live_schema, "sport_player_stints"):
+            conn.execute(f"""INSERT OR REPLACE INTO sport_player_stints
+                SELECT sport_id, player_id, team_id, season, first_unit, last_unit, first_label, last_label, source
+                FROM {live_schema}.sport_player_stints WHERE sport_id=?""", (sport,))
         if source_table_exists(conn, live_schema, "sport_player_images"):
             conn.execute(
                 f"""
@@ -743,6 +766,33 @@ def copy_live_cross_sport(conn: sqlite3.Connection, sport: str, source_schema: s
             ],
         )
         if source_table_exists(conn, live_schema, "sport_player_season_traits"):
+            if sport == "football":
+                conn.execute(f"""INSERT INTO runtime_player_traits
+                    (scope,player_id,career_touchdowns,passing_touchdowns,rushing_touchdowns,receiving_touchdowns,
+                     career_sacks,career_interceptions)
+                    SELECT sport_id,player_id,SUM(touchdowns),SUM(passing_touchdowns),SUM(rushing_touchdowns),
+                           SUM(receiving_touchdowns),SUM(sacks),SUM(interceptions)
+                      FROM {live_schema}.sport_player_season_traits WHERE season>? GROUP BY sport_id,player_id
+                    ON CONFLICT(scope,player_id) DO UPDATE SET
+                        career_touchdowns=career_touchdowns+excluded.career_touchdowns,
+                        passing_touchdowns=passing_touchdowns+excluded.passing_touchdowns,
+                        rushing_touchdowns=rushing_touchdowns+excluded.rushing_touchdowns,
+                        receiving_touchdowns=receiving_touchdowns+excluded.receiving_touchdowns,
+                        career_sacks=career_sacks+excluded.career_sacks,
+                        career_interceptions=career_interceptions+excluded.career_interceptions""", (int(baseline_max_season or 0),))
+                conn.execute(f"""INSERT INTO runtime_player_season_peaks
+                    (scope,player_id,peak_touchdowns,peak_passing_touchdowns,peak_rushing_touchdowns,
+                     peak_receiving_touchdowns,peak_sacks,peak_interceptions)
+                    SELECT sport_id,player_id,MAX(touchdowns),MAX(passing_touchdowns),MAX(rushing_touchdowns),
+                           MAX(receiving_touchdowns),MAX(sacks),MAX(interceptions)
+                      FROM {live_schema}.sport_player_season_traits WHERE season>? GROUP BY sport_id,player_id
+                    ON CONFLICT(scope,player_id) DO UPDATE SET
+                        peak_touchdowns=MAX(peak_touchdowns,excluded.peak_touchdowns),
+                        peak_passing_touchdowns=MAX(peak_passing_touchdowns,excluded.peak_passing_touchdowns),
+                        peak_rushing_touchdowns=MAX(peak_rushing_touchdowns,excluded.peak_rushing_touchdowns),
+                        peak_receiving_touchdowns=MAX(peak_receiving_touchdowns,excluded.peak_receiving_touchdowns),
+                        peak_sacks=MAX(peak_sacks,excluded.peak_sacks),
+                        peak_interceptions=MAX(peak_interceptions,excluded.peak_interceptions)""", (int(baseline_max_season or 0),))
             trait_rows = conn.execute(
                 f"""
                 SELECT player_id,
@@ -832,6 +882,10 @@ def build_baseball_playoff_support(conn: sqlite3.Connection) -> dict[str, int]:
     powerups: set[tuple[str, str, str, str, int]] = set()
     champions: set[tuple[str, int]] = set()
     max_lahman_batting_year = 0
+    honors_through = all_stars_through = 0
+    appearances_by_player_year: dict[tuple[str, int], set[str]] = defaultdict(set)
+    for player_id, team_id, season in appearances:
+        appearances_by_player_year[(player_id, int(season))].add(team_id)
 
     if LAHMAN_ZIP.exists():
         with zipfile.ZipFile(LAHMAN_ZIP) as zf:
@@ -862,12 +916,11 @@ def build_baseball_playoff_support(conn: sqlite3.Connection) -> dict[str, int]:
                 if year >= 2000 and strikeouts >= 200 and franchise_id:
                     powerups.add((player_id, "pine_tar", franchise_id, row["teamID"], year))
 
-            appearances_by_player_year: dict[tuple[str, int], set[str]] = defaultdict(set)
-            for player_id, team_id, season in appearances:
-                appearances_by_player_year[(player_id, int(season))].add(team_id)
             for row in open_lahman_csv(zf, "lahman_1871-2025_csv/AwardsPlayers.csv"):
+                powerup_key = None
                 player_id = row["playerID"]
                 year = int(row.get("yearID") or 0)
+                honors_through = max(honors_through, year)
                 if player_id not in player_ids:
                     continue
                 award = (row.get("awardID") or "").strip()
@@ -895,6 +948,7 @@ def build_baseball_playoff_support(conn: sqlite3.Connection) -> dict[str, int]:
             for row in open_lahman_csv(zf, "lahman_1871-2025_csv/AllstarFull.csv"):
                 player_id = row["playerID"]
                 year = int(row.get("yearID") or 0)
+                all_stars_through = max(all_stars_through, year)
                 team_id = row["teamID"]
                 franchise_id = team_to_franchise.get((team_id, year))
                 dedupe = (player_id, team_id, year)
@@ -911,24 +965,46 @@ def build_baseball_playoff_support(conn: sqlite3.Connection) -> dict[str, int]:
         if (team_id, int(season)) in champions:
             ws_rings[player_id] += 1
 
+    by_mlbam = dict(conn.execute("SELECT external_id, player_id FROM runtime_players WHERE scope='baseball'"))
+    for year, mlbam_id, label in read_season_awards():
+        player_id = by_mlbam.get(mlbam_id)
+        if not player_id or year <= (all_stars_through if label == "All-Star" else honors_through):
+            continue
+        counter = {"MVP": mvp_count, "Rookie of the Year": roty_count, "Gold Glove": gold_glove_count}.get(label)
+        if counter is not None:
+            counter[player_id] += 1
+        key = {"Gold Glove": "backup_mitt", "Silver Slugger": "bat_donut", "All-Star": "sunglasses"}.get(label)
+        if key:
+            for team_id in appearances_by_player_year.get((player_id, year), set()):
+                franchise_id = team_to_franchise.get((team_id, year))
+                if franchise_id:
+                    powerups.add((player_id, key, franchise_id, team_id, year))
+
     for live_schema in attached_mlb_live_schemas(conn):
         if not source_table_exists(conn, live_schema, "mlb_live_player_season_stats"):
             continue
-        for player_id, team_id, season, home_runs, strikeouts in conn.execute(
+        season_stats = conn.execute(
             f"""
-            SELECT player_id, team_id, season, home_runs, strikeouts_pitched
-              FROM {live_schema}.mlb_live_player_season_stats
+            SELECT COALESCE(c.player_id, s.player_id), s.team_id, s.season, s.home_runs, s.strikeouts_pitched
+              FROM {live_schema}.mlb_live_player_season_stats s
+              JOIN {live_schema}.players p ON p.player_id=s.player_id
+              LEFT JOIN baseball.players c ON c.mlbam_id=p.mlbam_id AND c.player_id NOT GLOB 'mlbam_*'
             """
-        ):
+        ).fetchall()
+        season_hr, season_so = Counter(), Counter()
+        for player_id, _team_id, season, home_runs, strikeouts in season_stats:
+            season_hr[player_id, season] += int(home_runs or 0)
+            season_so[player_id, season] += int(strikeouts or 0)
+        for player_id, team_id, season, home_runs, strikeouts in season_stats:
             season = int(season)
             if season > max_lahman_batting_year:
                 career_hr[player_id] += int(home_runs or 0)
             franchise_id = team_to_franchise.get((team_id, season))
             if not franchise_id:
                 continue
-            if int(home_runs or 0) >= 40:
+            if home_runs and season_hr[player_id, season] >= 40:
                 powerups.add((player_id, "bubblegum", franchise_id, team_id, season))
-            if int(strikeouts or 0) >= 200:
+            if strikeouts and season_so[player_id, season] >= 200:
                 powerups.add((player_id, "pine_tar", franchise_id, team_id, season))
 
     trait_rows = []
@@ -1401,24 +1477,35 @@ def insert_proofs(conn: sqlite3.Connection) -> None:
             if source_table_exists(conn, live_schema, "sport_teammates"):
                 sources.append((sport, f"{live_schema}.sport_teammates"))
     for scope, table in sources:
+        player_a, player_b, identity_joins = "proof.player_a_id", "proof.player_b_id", ""
+        if table.startswith("mlblive"):
+            schema = table.split(".")[0]
+            identity_joins = f"""
+              CROSS JOIN {schema}.players a ON a.player_id=proof.player_a_id
+              CROSS JOIN {schema}.players b ON b.player_id=proof.player_b_id
+              LEFT JOIN baseball.players ca ON ca.mlbam_id=a.mlbam_id AND ca.player_id NOT GLOB 'mlbam_*'
+              LEFT JOIN baseball.players cb ON cb.mlbam_id=b.mlbam_id AND cb.player_id NOT GLOB 'mlbam_*'
+            """
+            player_a, player_b = "COALESCE(ca.player_id, a.player_id)", "COALESCE(cb.player_id, b.player_id)"
         conn.execute(
             f"""
             INSERT OR IGNORE INTO teammate_team_seasons
                 (scope, player_a_key, player_b_key, team_key)
             SELECT ?,
-                   pa.player_key,
-                   pb.player_key,
+                   MIN(pa.player_key, pb.player_key),
+                   MAX(pa.player_key, pb.player_key),
                    tk.team_key
               FROM {table} proof
-              JOIN compact_player_keys pa
-                ON pa.scope = ? AND pa.player_id = proof.player_a_id
-              JOIN compact_player_keys pb
-                ON pb.scope = ? AND pb.player_id = proof.player_b_id
-              JOIN compact_team_keys tk
+              {identity_joins}
+              CROSS JOIN compact_player_keys pa
+                ON pa.scope = ? AND pa.player_id = {player_a}
+              CROSS JOIN compact_player_keys pb
+                ON pb.scope = ? AND pb.player_id = {player_b}
+              CROSS JOIN compact_team_keys tk
                 ON tk.scope = ?
                AND tk.team_id = proof.team_id
                AND tk.season = proof.season
-             WHERE proof.season >= 2000
+             WHERE proof.season >= 2000 AND pa.player_key <> pb.player_key
             """,
             (scope, scope, scope, scope),
         )
@@ -1879,6 +1966,8 @@ def build(output: Path) -> dict[str, int]:
         copy_cross_sport_catalog(conn, "basketball", "sportcat")
         copy_cross_sport_catalog(conn, "hockey", "sportcat")
         copy_cross_sport_catalog(conn, "football", "nflrt")
+        for sport in SPORT_LIVE_RUNTIME_DIRS:
+            apply_local_honors(conn, sport)
         exhibition_team_rows = remove_exhibition_runtime_teams(conn)
         baseball_support = build_baseball_playoff_support(conn)
         loaded_headshots = load_headshot_registry(conn)
@@ -1892,8 +1981,17 @@ def build(output: Path) -> dict[str, int]:
         display_name_corrections = apply_runtime_display_name_corrections(conn)
         create_compatibility_views(conn)
         create_indexes(conn)
+        conn.commit()
+        for _, schema, _ in conn.execute("PRAGMA database_list").fetchall():
+            if schema not in {"main", "temp"}:
+                conn.execute(f"DETACH DATABASE {schema}")
         conn.execute("VACUUM")
         checks = verify(conn)
+        duplicate = conn.execute("""SELECT external_id FROM runtime_players
+            WHERE scope='baseball' AND external_id IS NOT NULL
+            GROUP BY external_id HAVING COUNT(*) > 1 LIMIT 1""").fetchone()
+        if duplicate:
+            raise RuntimeError(f"Duplicate MLBAM ID in compiled runtime: {duplicate[0]}")
         checks["registry_rows_read"] = loaded_headshots
         checks["baseball_pitcher_exception_rows"] = baseball_pitcher_exception_rows
         checks["display_name_corrections"] = display_name_corrections

@@ -38,6 +38,8 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
 
 from name_normalize import normalize  # noqa: E402
+from mlb_team_ids import canonical_franchise_id, canonical_team_id  # noqa: E402
+from mlb_season_awards import publish_mlb_awards  # noqa: E402
 from live_mlb_client import (  # noqa: E402
     EASTERN,
     SOURCE,
@@ -51,7 +53,7 @@ from live_mlb_client import (  # noqa: E402
     team_id,
 )
 from compact_adjacency import replace_live_season_proofs, uses_compact_adjacency  # noqa: E402
-from runtime_database_guard import enforce_runtime_database_limit  # noqa: E402
+from runtime_database_guard import enforce_runtime_database_limit, lock_runtime_publish  # noqa: E402
 
 
 DEFAULT_OUTPUT_DIR = ROOT / "raw" / "mlb_live_runtime"
@@ -232,10 +234,8 @@ def create_local_schema(conn: sqlite3.Connection) -> None:
     )
 
 
-def load_catalog(conn: sqlite3.Connection) -> dict[int, str]:
-    if not BASEBALL_DB.exists():
-        return {}
-    conn.execute("ATTACH DATABASE ? AS catalog", (str(BASEBALL_DB),))
+def load_local_catalog(conn: sqlite3.Connection) -> None:
+    conn.execute("ATTACH DATABASE ? AS catalog", (BASEBALL_DB.as_uri() + "?mode=ro",))
     conn.executescript(
         """
         INSERT OR IGNORE INTO teams
@@ -255,6 +255,26 @@ def load_catalog(conn: sqlite3.Connection) -> dict[int, str]:
             );
         """
     )
+
+
+def load_catalog(conn: sqlite3.Connection, database_url: str | None = None) -> dict[int, str]:
+    if BASEBALL_DB.exists():
+        load_local_catalog(conn)
+    elif database_url:
+        if psycopg is None:
+            raise RuntimeError("psycopg is required to read the MLB identity catalog")
+        with psycopg.connect(database_url, connect_timeout=15) as catalog:
+            rows = catalog.execute(
+                """SELECT player_id, mlbam_id, name_first, name_last,
+                          debut_year, final_year, primary_pos
+                     FROM players WHERE mlbam_id IS NOT NULL
+                    ORDER BY CASE WHEN LEFT(player_id, 6) = 'mlbam_' THEN 1 ELSE 0 END, player_id"""
+            ).fetchall()
+        if not rows or not any(not row[0].startswith("mlbam_") for row in rows):
+            raise RuntimeError("MLB historical identity catalog is missing")
+        conn.executemany("INSERT OR IGNORE INTO players VALUES (?, ?, ?, ?, ?, ?, ?)", rows)
+    else:
+        raise RuntimeError("MLB historical identity catalog is missing")
     for player_id, (first, last) in CURATED_DISPLAY_NAME_OVERRIDES.items():
         conn.execute(
             """UPDATE players
@@ -285,7 +305,7 @@ def ensure_local_team(conn: sqlite3.Connection, team: dict[str, Any], season: in
             league = excluded.league,
             name = excluded.name
         """,
-        (tid, season, tid, league, name),
+        (tid, season, canonical_franchise_id(tid), league, name),
     )
     return tid
 
@@ -363,6 +383,8 @@ def fetch_compact_boxscore_rows(game: dict[str, Any]) -> list[CompactAppearance]
                     strikeouts_pitched=int(pitching.get("strikeOuts") or 0),
                 )
             )
+    if not rows:
+        raise RuntimeError(f"Final MLB game {game['gamePk']} has no played box-score rows")
     return rows
 
 
@@ -454,12 +476,23 @@ def collect_local(
     end: date,
     workers: int,
     reset_season: bool,
+    database_url: str | None = None,
+    *, only_missing: bool = False,
 ) -> tuple[int, int]:
+    games = [game for game in scheduled_games(start, end) if int(game.get("season") or season) == season]
+    if only_missing and output.exists():
+        with sqlite3.connect(output.resolve().as_uri() + "?mode=ro", uri=True) as cached:
+            known = {row[0] for row in cached.execute(
+                "SELECT game_pk FROM mlb_live_game_imports WHERE season=? AND row_count>0", (season,),
+            )}
+        games = [game for game in games if game["gamePk"] not in known]
+    if only_missing and not games:
+        return 0, 0
     output.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(output)
+    conn = sqlite3.connect(output.resolve().as_uri(), uri=True)
     try:
         create_local_schema(conn)
-        mlbam_to_player = load_catalog(conn)
+        mlbam_to_player = load_catalog(conn, database_url)
         if reset_season:
             for table in (
                 "mlb_live_player_game_stats",
@@ -472,7 +505,6 @@ def collect_local(
                 "player_powerup_qualifications",
             ):
                 conn.execute(f"DELETE FROM {table} WHERE season = ?", (season,))
-        games = [game for game in scheduled_games(start, end) if int(game.get("season") or season) == season]
         imported_games = 0
         imported_appearances = 0
         from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -496,16 +528,28 @@ def collect_local(
                         f"{imported_appearances:,} appearances",
                         flush=True,
                     )
-            conn.commit()
         rebuild_local_runtime(conn, season)
         conn.commit()
-        conn.execute("VACUUM")
+        if reset_season:
+            conn.execute("VACUUM")
         return imported_games, imported_appearances
     finally:
         conn.close()
 
 
 def rebuild_local_runtime(conn: sqlite3.Connection, season: int) -> None:
+    for (old_team,) in conn.execute(
+        "SELECT team_id FROM teams WHERE season = ?", (season,),
+    ).fetchall():
+        new_team = canonical_team_id(old_team)
+        if old_team != new_team:
+            conn.execute("UPDATE OR IGNORE teams SET team_id=? WHERE team_id=? AND season=?", (new_team, old_team, season))
+            for table in ("mlb_live_player_games", "mlb_live_player_game_stats"):
+                conn.execute(f"UPDATE OR IGNORE {table} SET team_id=? WHERE team_id=? AND season=?", (new_team, old_team, season))
+                conn.execute(f"DELETE FROM {table} WHERE team_id=? AND season=?", (old_team, season))
+            conn.execute("DELETE FROM teams WHERE team_id=? AND season=?", (old_team, season))
+        conn.execute("UPDATE teams SET franchise_id=? WHERE team_id=? AND season=?",
+                     (canonical_franchise_id(new_team), new_team, season))
     conn.execute("DELETE FROM mlb_live_player_season_stats WHERE season = ?", (season,))
     conn.execute(
         """
@@ -754,6 +798,9 @@ def upload_compact(path: Path, season: int, database_url: str, prune_live_stagin
             "SELECT team_id, season, franchise_id, league, name FROM teams WHERE season = ?",
             (season,),
         ).fetchall()
+        if any(team != canonical_team_id(team) or franchise != canonical_franchise_id(team)
+               for team, _, franchise, _, _ in teams):
+            raise RuntimeError("MLB team IDs are not canonical; rebuild the local season before uploading")
         appearances = src.execute(
             """
             SELECT player_id, team_id, season, games_total, games_pitched, games_batted
@@ -849,6 +896,7 @@ def upload_compact(path: Path, season: int, database_url: str, prune_live_stagin
     with psycopg.connect(database_url, autocommit=False, prepare_threshold=None) as conn:
         with conn.cursor() as cur:
             cur.execute("SET LOCAL statement_timeout = '20min'")
+            lock_runtime_publish(cur)
             canonical_by_mlbam = {
                 int(mlbam_id): player_id
                 for mlbam_id, player_id in cur.execute(
@@ -877,6 +925,9 @@ def upload_compact(path: Path, season: int, database_url: str, prune_live_stagin
                     (aliases.get(a, a), aliases.get(b, b), team, year, games, game_pk, game_date)
                     for a, b, team, year, games, game_pk, game_date in proofs
                 ]
+            ids = [int(mlbam_id) for _, mlbam_id, *_ in players if mlbam_id is not None]
+            if len(ids) != len(set(ids)):
+                raise RuntimeError("Refusing MLB publication with multiple player rows for one MLBAM ID")
             for player_id, (first, last) in CURATED_DISPLAY_NAME_OVERRIDES.items():
                 cur.execute(
                     """UPDATE players
@@ -897,6 +948,8 @@ def upload_compact(path: Path, season: int, database_url: str, prune_live_stagin
                 )
                 """
             )
+            franchise_rows = {franchise: (franchise, name or franchise)
+                              for _, _, franchise, _, name in teams}
             cur.executemany(
                 """
                 INSERT INTO franchises (franchise_id, name, active)
@@ -905,7 +958,7 @@ def upload_compact(path: Path, season: int, database_url: str, prune_live_stagin
                 SET name = COALESCE(EXCLUDED.name, franchises.name),
                     active = true
                 """,
-                [(team_id, name or team_id) for team_id, _season, _franchise, _league, name in teams],
+                list(franchise_rows.values()),
             )
             cur.executemany(
                 """
@@ -962,8 +1015,8 @@ def upload_compact(path: Path, season: int, database_url: str, prune_live_stagin
                     disambiguation = EXCLUDED.disambiguation,
                     search_key = EXCLUDED.search_key,
                     last_key = EXCLUDED.last_key,
-                    career_games = EXCLUDED.career_games,
-                    teammate_count = EXCLUDED.teammate_count
+                    career_games = GREATEST(players_searchable.career_games, EXCLUDED.career_games),
+                    teammate_count = GREATEST(players_searchable.teammate_count, EXCLUDED.teammate_count)
                 """,
                 searchable,
             )
@@ -1061,6 +1114,7 @@ def upload_compact(path: Path, season: int, database_url: str, prune_live_stagin
                     for player_id, new_hr in new_player_home_runs.items()
                 ],
             )
+            honors_changed = publish_mlb_awards(cur, season)
             # Older runs could leave a 2026-only `mlbam_*` search alias after
             # its canonical player was restored. It has no game data after the
             # seasonal replacement, so hiding it cannot affect active proofs.
@@ -1186,6 +1240,7 @@ def upload_compact(path: Path, season: int, database_url: str, prune_live_stagin
         "proofs": len(proofs),
         "season_stats": len(team_season_stats),
         "powerup_qualifications": len(powerups),
+        "honors_changed": honors_changed,
         "removed_live_player_games": removed_player_games,
         "removed_live_games": removed_games,
         "database_size": str(db_size),
@@ -1233,6 +1288,12 @@ def main() -> int:
     if start > end:
         start, end = end, start
 
+    database_url = (os.environ.get("DATABASE_URL") or os.environ.get("DIRECT_URL")) if args.upload else None
+    if args.upload and not database_url:
+        parser.error("DATABASE_URL or DIRECT_URL is required for --upload")
+    if args.upload and not (reset or args.skip_collect):
+        parser.error("Publishing replaces a full season; use --season-to-date or a complete local build")
+
     if args.skip_collect:
         if not output.exists():
             raise SystemExit(f"ERROR: --skip-collect requested but local file does not exist: {output}")
@@ -1241,7 +1302,7 @@ def main() -> int:
         player_games = 0
     else:
         print(f"MLB compact live local build {args.season}: {start} through {end}")
-        games, player_games = collect_local(output, args.season, start, end, args.workers, reset)
+        games, player_games = collect_local(output, args.season, start, end, args.workers, reset, database_url)
     summary = local_summary(output, args.season)
     print(f"local output: {output}")
     print(f"local size: {db_size_mb(output):.1f} MB")
@@ -1251,13 +1312,17 @@ def main() -> int:
     print(f"window_player_games_imported: {player_games:,}")
 
     if args.upload:
+        with sqlite3.connect(output) as conn:
+            imported = {row[0] for row in conn.execute(
+                "SELECT game_pk FROM mlb_live_game_imports WHERE season = ? AND row_count > 0", (args.season,)
+            )}
+        missing = {game["gamePk"] for game in scheduled_games(season_start(args.season), datetime.now(EASTERN).date())
+                   if int(game.get("season") or args.season) == args.season} - imported
+        if missing:
+            raise RuntimeError(f"Refusing partial MLB season publication: {len(missing)} final games missing")
         if not summary["player_team_seasons"]:
             print(f"no completed regular-season MLB appearances for {args.season}; skipping upload")
             return 0
-        database_url = os.environ.get("DATABASE_URL") or os.environ.get("DIRECT_URL")
-        if not database_url:
-            print("ERROR: DATABASE_URL or DIRECT_URL is required for --upload", file=sys.stderr)
-            return 1
         upload_summary = upload_compact(output, args.season, database_url, args.prune_live_staging)
         print("compact upload complete")
         for key, value in upload_summary.items():

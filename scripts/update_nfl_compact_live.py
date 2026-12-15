@@ -8,6 +8,7 @@ only rollups plus compact same-game teammate proofs to Supabase.
 from __future__ import annotations
 
 import argparse
+from contextlib import closing
 import csv
 import datetime as dt
 import os
@@ -35,7 +36,8 @@ sys.path.insert(0, str(ROOT / "scripts"))
 from build_nfl_compact_runtime import first_name, last_name, nfl_team, normalize  # noqa: E402
 from build_nfl_snap_teammates import download, main as build_snap_source  # noqa: E402
 from compact_adjacency import replace_live_season_proofs, uses_compact_adjacency  # noqa: E402
-from runtime_database_guard import enforce_runtime_database_limit  # noqa: E402
+from runtime_database_guard import enforce_runtime_database_limit, lock_runtime_publish  # noqa: E402
+from daily_league_honors import apply_live_honors  # noqa: E402
 
 
 SPORT_ID = "football"
@@ -169,7 +171,7 @@ def build_local_runtime(season: int, output: Path) -> dict[str, int]:
     output.parent.mkdir(parents=True, exist_ok=True)
     if output.exists():
         output.unlink()
-    with sqlite3.connect(output) as conn:
+    with closing(sqlite3.connect(output)) as conn, conn:
         conn.execute("ATTACH DATABASE ? AS src", (str(LIVE_SOURCE),))
         create_schema(conn)
         teams = {
@@ -330,6 +332,26 @@ def nfl_season_stats(season: int) -> list[tuple]:
     return result
 
 
+def store_local_season_stats(path: Path, season: int, stats: list[tuple]) -> None:
+    with closing(sqlite3.connect(path)) as conn, conn:
+        conn.execute("""CREATE TABLE IF NOT EXISTS sport_player_season_traits (
+            sport_id TEXT, player_id TEXT, season INTEGER, games INTEGER, points INTEGER DEFAULT 0,
+            goals INTEGER DEFAULT 0, assists INTEGER DEFAULT 0, touchdowns INTEGER, passing_touchdowns INTEGER,
+            rushing_touchdowns INTEGER, receiving_touchdowns INTEGER, sacks REAL, interceptions INTEGER,
+            PRIMARY KEY (sport_id, player_id, season))""")
+        conn.execute("DELETE FROM sport_player_season_traits WHERE season=?", (season,))
+        conn.executemany("""INSERT INTO sport_player_season_traits
+            (sport_id, player_id, season, games, touchdowns, passing_touchdowns, rushing_touchdowns,
+             receiving_touchdowns, sacks, interceptions) VALUES ('football', ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            [(player_id, season, *values) for player_id, *values in stats])
+
+
+def read_local_season_stats(path: Path, season: int) -> list[tuple]:
+    with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as conn:
+        return conn.execute("""SELECT player_id,games,touchdowns,passing_touchdowns,rushing_touchdowns,
+           receiving_touchdowns,sacks,interceptions FROM sport_player_season_traits WHERE season=?""", (season,)).fetchall()
+
+
 def publish_nfl_season_stats(cur: "psycopg.Cursor", season: int, stats: list[tuple]) -> int:
     cur.execute("""CREATE TEMP TABLE nfl_incoming_stats (
         player_id text PRIMARY KEY, games integer, touchdowns integer, passing_touchdowns integer,
@@ -407,19 +429,20 @@ def publish_nfl_season_stats(cur: "psycopg.Cursor", season: int, stats: list[tup
     return cur.rowcount
 
 
-def upload_compact(path: Path, season: int, prune_live_staging: bool) -> dict[str, int | str]:
+def upload_compact(path: Path, season: int, prune_live_staging: bool, *, season_stats=None) -> dict[str, int | str]:
     if psycopg is None:
         raise SystemExit("ERROR: install psycopg first: pip install 'psycopg[binary]'")
     database_url = os.environ.get("DIRECT_URL") or os.environ.get("DATABASE_URL")
     if not database_url:
         raise SystemExit("ERROR: DIRECT_URL or DATABASE_URL is required for --upload")
-    try:
-        season_stats = nfl_season_stats(season)
-    except HTTPError as error:
-        if error.code != 404:
-            raise
-        season_stats = []
-        print(f"Regular-season NFL stats are not published yet for {season}; keeping existing traits.")
+    if season_stats is None:
+        try:
+            season_stats = nfl_season_stats(season)
+        except HTTPError as error:
+            if error.code != 404:
+                raise
+            season_stats = []
+            print(f"Regular-season NFL stats are not published yet for {season}; keeping existing traits.")
     src = sqlite3.connect(path)
     try:
         tables = {}
@@ -440,6 +463,7 @@ def upload_compact(path: Path, season: int, prune_live_staging: bool) -> dict[st
     with psycopg.connect(database_url, autocommit=False, prepare_threshold=None) as conn:
         with conn.cursor() as cur:
             cur.execute("SET LOCAL statement_timeout = '20min'")
+            lock_runtime_publish(cur)
             cur.execute(
                 """
                 INSERT INTO sports (sport_id, display_name, league_name, active, first_season, last_season)
@@ -566,6 +590,7 @@ def upload_compact(path: Path, season: int, prune_live_staging: bool) -> dict[st
                 removed_player_games = 0
                 removed_games = 0
             cur.execute("ANALYZE compact_teammate_adjacency" if uses_compact_adjacency(cur) else "ANALYZE compact_sport_teammates")
+            honors_added = apply_live_honors(cur, SPORT_ID)
             db_size = enforce_runtime_database_limit(cur)
         conn.commit()
     return {
@@ -576,6 +601,7 @@ def upload_compact(path: Path, season: int, prune_live_staging: bool) -> dict[st
         "removed_live_player_games": removed_player_games,
         "removed_live_games": removed_games,
         "database_size": str(db_size),
+        "honors_added": honors_added,
     }
 
 

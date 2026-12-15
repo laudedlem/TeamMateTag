@@ -12,10 +12,7 @@ on:
         required: false
         default: false
         type: boolean
-  schedule:
-    # A full hour after MLB. GitHub can delay scheduled runs, so keep enough
-    # separation that delayed publishers do not create a shared write burst.
-    - cron: "27 11 * * *"
+  # Recovery only. The daily publisher runs on the persistent raw-data host.
 
 jobs:
   update-nhl-compact-live-data:
