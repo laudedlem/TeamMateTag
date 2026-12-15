@@ -45,6 +45,17 @@ def test_regular_season_schedule_skips_cancelled_and_duplicate_ids(monkeypatch):
     assert live.scheduled_games(date(2026, 9, 1), date(2026, 10, 1)) == [final]
 
 
+def test_final_boxscore_waits_for_both_teams(monkeypatch):
+    import pytest
+
+    away = {"team": {"id": 112, "abbreviation": "CHC"}, "players": {
+        "101": {"person": {"id": 101}, "stats": {"batting": {"atBats": 1}}},
+    }}
+    monkeypatch.setattr(live, "get_json", lambda *_: {"teams": {"away": away}})
+    with pytest.raises(RuntimeError, match="for home"):
+        live.fetch_compact_boxscore_rows({"gamePk": 10})
+
+
 def test_live_alias_build_keeps_career_card_and_exact_proof():
     with sqlite3.connect(":memory:") as conn:
         runtime.create_schema(conn)
@@ -94,3 +105,35 @@ def test_live_team_uses_the_historical_franchise_key():
         for abbr, team, franchise in [("CHC", "CHN", "CHC"), ("AZ", "ARI", "ARI"), ("ATH", "ATH", "OAK")]:
             assert live.ensure_local_team(conn, {"abbreviation": abbr}, 2026) == team
             assert conn.execute("SELECT franchise_id FROM teams WHERE team_id=?", (team,)).fetchone() == (franchise,)
+
+
+def test_live_season_files_merge_without_dropping_previous_appearances_or_proofs(tmp_path):
+    from contextlib import closing
+
+    paths = []
+    for season in (2026, 2027):
+        path = tmp_path / f"mlb_live_{season}.sqlite"
+        with closing(sqlite3.connect(path)) as conn, conn:
+            live.create_local_schema(conn)
+            conn.executemany("INSERT INTO players VALUES (?, ?, 'Example', ?, 2026, ?, '1B')",
+                             [("mlbam_101", 101, "First", season), ("mlbam_102", 102, "Second", season)])
+            conn.execute("INSERT INTO teams VALUES ('CHN', ?, 'CHC', 'NL', 'Chicago Cubs')", (season,))
+            conn.executemany("INSERT INTO appearances VALUES (?, 'CHN', ?, 1, 0, 1)",
+                             [("mlbam_101", season), ("mlbam_102", season)])
+            conn.execute("INSERT INTO mlb_teammate_game_proofs VALUES ('mlbam_101','mlbam_102','CHN',?,1,1,?,'test')",
+                         (season, f"{season}-04-01"))
+        paths.append(path)
+    with closing(sqlite3.connect(":memory:")) as conn:
+        runtime.create_schema(conn)
+        conn.execute("ATTACH DATABASE ':memory:' AS baseball")
+        conn.execute("CREATE TABLE baseball.players (player_id, mlbam_id)")
+        for path in paths:
+            with runtime.attach_live(conn, path, "mlblive0"):
+                runtime.copy_live_baseball(conn)
+        runtime.build_keys(conn)
+        for path in paths:
+            with runtime.attach_live(conn, path, "mlblive0"):
+                runtime.insert_proof_source(conn, "baseball", "mlblive0.mlb_teammate_game_proofs")
+        assert conn.execute("SELECT final_year FROM runtime_players WHERE player_id='mlbam_101'").fetchone() == (2027,)
+        assert conn.execute("SELECT season FROM runtime_player_team_seasons WHERE player_id='mlbam_101' ORDER BY season").fetchall() == [(2026,), (2027,)]
+        assert conn.execute("SELECT season FROM teammate_team_seasons JOIN compact_team_keys USING(team_key) ORDER BY season").fetchall() == [(2026,), (2027,)]

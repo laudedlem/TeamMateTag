@@ -12,12 +12,15 @@ if ($Install) {
     $powershell = Join-Path $PSHOME 'powershell.exe'
     $script = Join-Path $PSScriptRoot 'run_daily_sports_sync.ps1'
     $action = New-ScheduledTaskAction -Execute $powershell -Argument ('-NoProfile -NonInteractive -WindowStyle Hidden -File "{0}" -PythonExe "{1}"' -f $script, $python) -WorkingDirectory $root
-    $trigger = New-ScheduledTaskTrigger -Daily -At '04:15'
+    $user = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
+    $daily = New-ScheduledTaskTrigger -Daily -At '04:15'
+    $logon = New-ScheduledTaskTrigger -AtLogOn -User $user
+    $logon.Delay = 'PT1M'
     $settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -WakeToRun -MultipleInstances IgnoreNew `
         -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
         -RestartCount 2 -RestartInterval (New-TimeSpan -Minutes 45) -ExecutionTimeLimit (New-TimeSpan -Hours 4)
-    $principal = New-ScheduledTaskPrincipal -UserId ([System.Security.Principal.WindowsIdentity]::GetCurrent().Name) -LogonType Interactive
-    Register-ScheduledTask -TaskName $name -Action $action -Trigger $trigger -Settings $settings -Principal $principal -Force
+    $principal = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive
+    Register-ScheduledTask -TaskName $name -Action $action -Trigger @($daily, $logon) -Settings $settings -Principal $principal -Force
     Get-ScheduledTaskInfo -TaskName $name
     return
 }

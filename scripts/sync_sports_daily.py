@@ -37,6 +37,8 @@ STATE = ROOT / "raw" / "daily_sync"
 SPORTS = ("baseball", "hockey", "basketball", "football")
 NFL_SCHEDULE = "https://raw.githubusercontent.com/nflverse/nfldata/master/data/games.csv"
 CENTRAL = ZoneInfo("America/Chicago")
+LATE_SOURCE_DAYS = 7
+FULL_AUDIT_DAYS = 7
 
 
 def season_for(sport: str, day: date) -> int:
@@ -44,6 +46,26 @@ def season_for(sport: str, day: date) -> int:
         return day.year
     cutoff = {"hockey": 9, "basketball": 9, "football": 8}[sport]
     return day.year if day.month >= cutoff else day.year - 1
+
+
+def collection_start(opening: date, through: date, prior: dict, cache_exists: bool) -> date:
+    checked = prior.get("checked_through")
+    audited = prior.get("full_audit_through")
+    if not cache_exists or not checked or not audited or (through - date.fromisoformat(audited)).days >= FULL_AUDIT_DAYS:
+        return opening
+    return max(opening, min(through, date.fromisoformat(checked)) - timedelta(days=LATE_SOURCE_DAYS))
+
+
+def seasons_to_check(sport: str, through: date, progress: dict, *, publish_pending: bool = False) -> list[int]:
+    current = season_for(sport, through)
+    previous = progress.get(f"{sport}:{current - 1}", {})
+    checked = previous.get("checked_through")
+    pending = previous.get("prepared_revision")
+    crossed_season = checked and season_for(sport, date.fromisoformat(checked)) < current
+    pending_publish = publish_pending and pending and pending != previous.get("published")
+    if crossed_season or pending_publish:
+        return [current - 1, current]
+    return [current]
 
 
 def read_only(path: Path):
@@ -78,20 +100,29 @@ def validate_nfl_coverage(expected: set[str], records) -> None:
         raise RuntimeError(f"Waiting on snaps for {len(missing)} completed NFL games: {', '.join(sorted(missing))}")
 
 
-def prepare_football(season: int, through: date, previous: dict) -> tuple[Path | None, list[tuple] | None, str | None]:
+def prepare_football(season: int, through: date, previous: dict) -> tuple[Path | None, list[tuple] | None, set[str] | None]:
     path = nfl.runtime_path(season)
     schedules = STATE / "nfl_schedule.csv"
     snap.download(NFL_SCHEDULE, schedules, refresh=True)
-    expected = {row["game_id"] for row in csv_rows(schedules)
+    completed = {row["game_id"]: row["gameday"] for row in csv_rows(schedules)
                 if row["season"] == str(season) and row["game_type"] == "REG"
                 and row["away_score"] and row["home_score"] and row["gameday"] <= through.isoformat()}
+    expected = set(completed)
     if not expected:
         return None, None, None
     prior_ids = set(previous.get("games", []))
     if prior_ids - expected:
         raise RuntimeError("NFL schedule no longer includes previously validated games; refusing to replace the season")
     if expected == prior_ids and path.exists() and previous.get("football_stats_complete"):
-        return path, nfl.read_local_season_stats(path, season), None
+        stats = nfl.read_local_season_stats(path, season)
+        freshest = date.fromisoformat(max(completed.values()))
+        if previous.get("stats_checked_through") != through.isoformat() and (through - freshest).days <= LATE_SOURCE_DAYS:
+            revised = nfl.nfl_season_stats(season)
+            if sorted(revised) != sorted(stats):
+                nfl.store_local_season_stats(path, season, revised)
+                stats = revised
+            previous["stats_checked_through"] = through.isoformat()
+        return path, stats, expected
     csv_path = snap.SNAP_CACHE / f"snap_counts_{season}.csv"
     try:
         snap.download(snap.SNAP_URL.format(season=season), csv_path, refresh=True)
@@ -115,7 +146,8 @@ def prepare_football(season: int, through: date, previous: dict) -> tuple[Path |
         pending.replace(path)
     else:
         stats = nfl.read_local_season_stats(path, season)
-    return path, stats, file_hash(csv_path)
+    previous.update(snap_hash=file_hash(csv_path), football_stats_complete=True, stats_checked_through=through.isoformat())
+    return path, stats, expected
 
 
 def prepare(sport: str, season: int, through: date, prior: dict, database_url: str | None):
@@ -123,26 +155,22 @@ def prepare(sport: str, season: int, through: date, prior: dict, database_url: s
         return prepare_football(season, through, prior)
     if sport == "baseball":
         path = mlb.DEFAULT_OUTPUT_DIR / f"mlb_live_{season}.sqlite"
-        start = mlb.season_start(season)
+        opening = mlb.season_start(season)
         collect = lambda: mlb.collect_local(path, season, start, through, 5, False, database_url, only_missing=True)
     else:
         path = cross.local_db_path(sport, season)
-        start = cross.SPORTS[sport]["season_start"](season)
+        opening = cross.SPORTS[sport]["season_start"](season)
         collect = lambda: cross.collect_local(path, sport, season, start, through, False, only_missing=True, workers=4)
-    # Recheck recent finals for late box scores; audit the whole season once
-    # before trusting a seeded cache. A failed audit never advances the cursor.
-    if prior.get("checked_through") and path.exists():
-        start = max(start, date.fromisoformat(prior["checked_through"]) - timedelta(days=2))
+    start = collection_start(opening, through, prior, path.exists())
     if start <= through:
         count, rows = collect()
+        if start == opening:
+            prior["full_audit_through"] = through.isoformat()
         print(f"{sport}: {count} new box scores, {rows} played appearances", flush=True)
     return (path if path.exists() else None), None, None
 
 
 def games_in(sport: str, path: Path, season: int) -> list[str]:
-    if sport == "football":
-        with read_only(nfl.LIVE_SOURCE) as c:
-            return [r[0] for r in c.execute("SELECT game_id FROM nfl_games WHERE season=? ORDER BY 1", (season,))]
     with read_only(path) as c:
         sql = ("SELECT game_pk FROM mlb_live_game_imports WHERE season=? AND row_count>0 ORDER BY 1" if sport == "baseball"
                else "SELECT game_id FROM sport_live_game_imports WHERE season=? AND row_count>0 ORDER BY 1")
@@ -227,15 +255,15 @@ def main() -> int:
         progress = json.loads(ledger.read_text(encoding="utf-8")) if ledger.exists() else {}
         prepared = []
         rebuild = False
-        for sport in args.sports:
-            season = season_for(sport, through)
+        for sport, season in [(sport, season) for sport in args.sports
+                              for season in seasons_to_check(sport, through, progress, publish_pending=args.publish)]:
             key = f"{sport}:{season}"
             prior = progress.setdefault(key, {})
             try:
-                path, stats, snap_hash = prepare(sport, season, through, prior, database_url if args.publish else None)
+                path, stats, football_games = prepare(sport, season, through, prior, database_url if args.publish else None)
                 if not path:
                     continue
-                games = games_in(sport, path, season)
+                games = sorted(football_games) if football_games is not None else games_in(sport, path, season)
                 if not games:
                     continue
                 if args.publish and (latest_boxscore_date(sport, path, season) or "") > through.isoformat():
@@ -247,8 +275,12 @@ def main() -> int:
                     fetch_totals(season)
                 award_path = MLB_AWARDS_DIR / f"awards_{season}.json.gz"
                 if sport == "baseball" and (not award_path.exists() or prior.get("awards_checked") != through.isoformat()):
-                    fetch_season_awards(season)
-                    prior["awards_checked"] = through.isoformat()
+                    try:
+                        fetch_season_awards(season)
+                        prior["awards_checked"] = through.isoformat()
+                    except Exception as exc:
+                        failures.append("baseball honors")
+                        print(f"baseball: honors source unavailable ({type(exc).__name__}); retained previous awards", flush=True)
                 if sport != "baseball":
                     award_path = daily_league_honors.HONORS_DIR / f"{sport}.json"
                     last = prior.get("awards_checked")
@@ -263,9 +295,7 @@ def main() -> int:
                 if award_path.exists():
                     revision += ":" + file_hash(award_path)
                 rebuild |= prior.get("preview") != revision or not runtime.DEFAULT_OUTPUT.exists()
-                prior.update(checked_through=through.isoformat(), games=games)
-                if snap_hash:
-                    prior.update(snap_hash=snap_hash, football_stats_complete=True)
+                prior.update(checked_through=through.isoformat(), games=games, prepared_revision=revision)
                 prepared.append((sport, season, path, revision, stats, prior))
             except Exception as exc:
                 failures.append(sport)
@@ -294,6 +324,9 @@ def main() -> int:
                 time.sleep(delay)
             try:
                 attempts += 1
+                # Persist the beginning as well in case the PC shuts down mid-publish.
+                progress["_last_publish_finished"] = time.time()
+                write_state(ledger, progress)
                 print(f"{sport}: publishing verified compact snapshot", flush=True)
                 print(f"{sport} compact publish: {publish(sport, season, path, database_url, stats)}", flush=True)
                 prior["published"] = revision

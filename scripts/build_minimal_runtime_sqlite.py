@@ -18,6 +18,7 @@ import unicodedata
 import re
 import zipfile
 from collections import Counter, defaultdict
+from contextlib import contextmanager
 from pathlib import Path
 
 if __package__:
@@ -129,23 +130,34 @@ def attach(conn: sqlite3.Connection) -> None:
     conn.execute("ATTACH DATABASE ? AS baseball", (str(BASEBALL_DB),))
     conn.execute("ATTACH DATABASE ? AS sportcat", (str(SPORT_CATALOG_DB),))
     conn.execute("ATTACH DATABASE ? AS mlbraw", (str(MLB_PROOFS_DB),))
-    mlb_live = current_live_file(MLB_LIVE_RUNTIME_DIR, "mlb")
-    if mlb_live:
-        conn.execute("ATTACH DATABASE ? AS mlblive0", (str(mlb_live),))
-    for sport, folder in SPORT_LIVE_RUNTIME_DIRS.items():
-        live_db = current_live_file(folder, sport)
-        if live_db:
-            conn.execute(f"ATTACH DATABASE ? AS {sport}live0", (str(live_db),))
     conn.execute("ATTACH DATABASE ? AS nbaraw", (str(NBA_PROOFS_DB),))
     conn.execute("ATTACH DATABASE ? AS nhlraw", (str(NHL_PROOFS_DB),))
     conn.execute("ATTACH DATABASE ? AS nflrt", (str(NFL_RUNTIME_DB),))
 
 
-def current_live_file(folder: Path, prefix: str) -> Path | None:
-    # Audit/catch-up copies are not runtime sources. Historical seasons remain
-    # in the offline archives; SQLite permits only ten simultaneous sources.
-    return max((path for path in folder.glob(f"{prefix}_live_*.sqlite")
-                if re.fullmatch(fr"{prefix}_live_\d{{4}}", path.stem)), default=None)
+def live_files(folder: Path, prefix: str) -> list[Path]:
+    return sorted(path for path in folder.glob(f"{prefix}_live_*.sqlite")
+                  if re.fullmatch(fr"{prefix}_live_\d{{4}}", path.stem))
+
+
+@contextmanager
+def attach_live(conn, path, schema):
+    # One live file at a time keeps the build under SQLite's attachment limit.
+    conn.execute(f"ATTACH DATABASE ? AS {schema}", (str(path),))
+    try:
+        yield
+        conn.commit()
+    except BaseException:
+        conn.rollback()
+        raise
+    finally:
+        conn.execute(f"DETACH DATABASE {schema}")
+
+
+def live_inputs():
+    yield from (("baseball", "mlblive0", p) for p in live_files(MLB_LIVE_RUNTIME_DIR, "mlb"))
+    for sport, folder in SPORT_LIVE_RUNTIME_DIRS.items():
+        yield from ((sport, f"{sport}live0", p) for p in live_files(folder, sport))
 
 
 def create_schema(conn: sqlite3.Connection) -> None:
@@ -426,6 +438,10 @@ def copy_baseball_catalog(conn: sqlite3.Connection) -> None:
             search_key, last_key, career_games, teammate_count in rows
         ],
     )
+    copy_live_baseball(conn)
+
+
+def copy_live_baseball(conn: sqlite3.Connection) -> None:
     for live_schema in attached_mlb_live_schemas(conn):
         if not source_table_exists(conn, live_schema, "appearances"):
             continue
@@ -842,7 +858,7 @@ def open_lahman_csv(zf: zipfile.ZipFile, name: str):
     return csv.DictReader(io.TextIOWrapper(zf.open(name), encoding="utf-8-sig", newline=""))
 
 
-def build_baseball_playoff_support(conn: sqlite3.Connection) -> dict[str, int]:
+def build_baseball_playoff_support(conn: sqlite3.Connection, live_paths=()) -> dict[str, int]:
     conn.execute("DELETE FROM player_playoff_traits")
     conn.execute("DELETE FROM player_powerup_qualifications")
     player_ids = {
@@ -980,32 +996,25 @@ def build_baseball_playoff_support(conn: sqlite3.Connection) -> dict[str, int]:
                 if franchise_id:
                     powerups.add((player_id, key, franchise_id, team_id, year))
 
-    for live_schema in attached_mlb_live_schemas(conn):
-        if not source_table_exists(conn, live_schema, "mlb_live_player_season_stats"):
+    season_stats = baseball_live_stats(conn)
+    for path in live_paths:
+        with attach_live(conn, path, "mlblive0"):
+            season_stats.extend(baseball_live_stats(conn))
+    season_hr, season_so = Counter(), Counter()
+    for player_id, _team_id, season, home_runs, strikeouts in season_stats:
+        season_hr[player_id, season] += int(home_runs or 0)
+        season_so[player_id, season] += int(strikeouts or 0)
+    for player_id, team_id, season, home_runs, strikeouts in season_stats:
+        season = int(season)
+        if season > max_lahman_batting_year:
+            career_hr[player_id] += int(home_runs or 0)
+        franchise_id = team_to_franchise.get((team_id, season))
+        if not franchise_id:
             continue
-        season_stats = conn.execute(
-            f"""
-            SELECT COALESCE(c.player_id, s.player_id), s.team_id, s.season, s.home_runs, s.strikeouts_pitched
-              FROM {live_schema}.mlb_live_player_season_stats s
-              JOIN {live_schema}.players p ON p.player_id=s.player_id
-              LEFT JOIN baseball.players c ON c.mlbam_id=p.mlbam_id AND c.player_id NOT GLOB 'mlbam_*'
-            """
-        ).fetchall()
-        season_hr, season_so = Counter(), Counter()
-        for player_id, _team_id, season, home_runs, strikeouts in season_stats:
-            season_hr[player_id, season] += int(home_runs or 0)
-            season_so[player_id, season] += int(strikeouts or 0)
-        for player_id, team_id, season, home_runs, strikeouts in season_stats:
-            season = int(season)
-            if season > max_lahman_batting_year:
-                career_hr[player_id] += int(home_runs or 0)
-            franchise_id = team_to_franchise.get((team_id, season))
-            if not franchise_id:
-                continue
-            if home_runs and season_hr[player_id, season] >= 40:
-                powerups.add((player_id, "bubblegum", franchise_id, team_id, season))
-            if strikeouts and season_so[player_id, season] >= 200:
-                powerups.add((player_id, "pine_tar", franchise_id, team_id, season))
+        if home_runs and season_hr[player_id, season] >= 40:
+            powerups.add((player_id, "bubblegum", franchise_id, team_id, season))
+        if strikeouts and season_so[player_id, season] >= 200:
+            powerups.add((player_id, "pine_tar", franchise_id, team_id, season))
 
     trait_rows = []
     for player_id in sorted(player_ids):
@@ -1060,6 +1069,22 @@ def build_baseball_playoff_support(conn: sqlite3.Connection) -> dict[str, int]:
         "baseball_playoff_traits": len(trait_rows),
         "baseball_powerup_qualifications": len(powerups),
     }
+
+
+def baseball_live_stats(conn):
+    rows = []
+    for live_schema in attached_mlb_live_schemas(conn):
+        if not source_table_exists(conn, live_schema, "mlb_live_player_season_stats"):
+            continue
+        rows.extend(conn.execute(
+            f"""
+            SELECT COALESCE(c.player_id, s.player_id), s.team_id, s.season, s.home_runs, s.strikeouts_pitched
+              FROM {live_schema}.mlb_live_player_season_stats s
+              JOIN {live_schema}.players p ON p.player_id=s.player_id
+              LEFT JOIN baseball.players c ON c.mlbam_id=p.mlbam_id AND c.player_id NOT GLOB 'mlbam_*'
+            """
+        ))
+    return rows
 
 
 def load_headshot_registry(conn: sqlite3.Connection) -> int:
@@ -1477,17 +1502,23 @@ def insert_proofs(conn: sqlite3.Connection) -> None:
             if source_table_exists(conn, live_schema, "sport_teammates"):
                 sources.append((sport, f"{live_schema}.sport_teammates"))
     for scope, table in sources:
-        player_a, player_b, identity_joins = "proof.player_a_id", "proof.player_b_id", ""
-        if table.startswith("mlblive"):
-            schema = table.split(".")[0]
-            identity_joins = f"""
+        insert_proof_source(conn, scope, table)
+
+
+def insert_proof_source(conn: sqlite3.Connection, scope: str, table: str) -> None:
+    if not source_table_exists(conn, *table.split(".")):
+        return
+    player_a, player_b, identity_joins = "proof.player_a_id", "proof.player_b_id", ""
+    if table.startswith("mlblive"):
+        schema = table.split(".")[0]
+        identity_joins = f"""
               CROSS JOIN {schema}.players a ON a.player_id=proof.player_a_id
               CROSS JOIN {schema}.players b ON b.player_id=proof.player_b_id
               LEFT JOIN baseball.players ca ON ca.mlbam_id=a.mlbam_id AND ca.player_id NOT GLOB 'mlbam_*'
               LEFT JOIN baseball.players cb ON cb.mlbam_id=b.mlbam_id AND cb.player_id NOT GLOB 'mlbam_*'
-            """
-            player_a, player_b = "COALESCE(ca.player_id, a.player_id)", "COALESCE(cb.player_id, b.player_id)"
-        conn.execute(
+        """
+        player_a, player_b = "COALESCE(ca.player_id, a.player_id)", "COALESCE(cb.player_id, b.player_id)"
+    conn.execute(
             f"""
             INSERT OR IGNORE INTO teammate_team_seasons
                 (scope, player_a_key, player_b_key, team_key)
@@ -1507,9 +1538,9 @@ def insert_proofs(conn: sqlite3.Connection) -> None:
                AND tk.season = proof.season
              WHERE proof.season >= 2000 AND pa.player_key <> pb.player_key
             """,
-            (scope, scope, scope, scope),
-        )
-        conn.execute(
+        (scope, scope, scope, scope),
+    )
+    conn.execute(
             f"""
             INSERT OR REPLACE INTO runtime_coverage
                 (scope, season, coverage_type, strict, source)
@@ -1518,8 +1549,8 @@ def insert_proofs(conn: sqlite3.Connection) -> None:
              WHERE season >= 2000
              GROUP BY season
             """,
-            (scope,),
-        )
+        (scope,),
+    )
 
 
 def insert_baseball_pitcher_exceptions(conn: sqlite3.Connection) -> int:
@@ -1966,16 +1997,27 @@ def build(output: Path) -> dict[str, int]:
         copy_cross_sport_catalog(conn, "basketball", "sportcat")
         copy_cross_sport_catalog(conn, "hockey", "sportcat")
         copy_cross_sport_catalog(conn, "football", "nflrt")
+        live = list(live_inputs())
+        for sport, schema, path in live:
+            with attach_live(conn, path, schema):
+                if sport == "baseball":
+                    copy_live_baseball(conn)
+                else:
+                    copy_live_cross_sport(conn, sport, "nflrt" if sport == "football" else "sportcat")
         for sport in SPORT_LIVE_RUNTIME_DIRS:
             apply_local_honors(conn, sport)
         exhibition_team_rows = remove_exhibition_runtime_teams(conn)
-        baseball_support = build_baseball_playoff_support(conn)
+        baseball_support = build_baseball_playoff_support(conn, (p for sport, _, p in live if sport == "baseball"))
         loaded_headshots = load_headshot_registry(conn)
         backfill_raw_proof_catalog(conn)
         exhibition_team_rows += remove_exhibition_runtime_teams(conn)
         orphan_player_rows_removed = remove_orphan_runtime_players(conn)
         build_keys(conn)
         insert_proofs(conn)
+        for sport, schema, path in live:
+            with attach_live(conn, path, schema):
+                table = "mlb_teammate_game_proofs" if sport == "baseball" else "sport_teammates"
+                insert_proof_source(conn, sport, f"{schema}.{table}")
         baseball_pitcher_exception_rows = insert_baseball_pitcher_exceptions(conn)
         update_teammate_counts(conn)
         display_name_corrections = apply_runtime_display_name_corrections(conn)

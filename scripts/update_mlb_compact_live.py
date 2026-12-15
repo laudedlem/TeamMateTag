@@ -362,6 +362,7 @@ def fetch_compact_boxscore_rows(game: dict[str, Any]) -> list[CompactAppearance]
     for side in ("away", "home"):
         side_box = boxscore.get("teams", {}).get(side, {})
         team = side_box.get("team", {})
+        before = len(rows)
         for player_entry in (side_box.get("players") or {}).values():
             total, pitched, batted = appeared_in_game(player_entry)
             if not total:
@@ -383,8 +384,8 @@ def fetch_compact_boxscore_rows(game: dict[str, Any]) -> list[CompactAppearance]
                     strikeouts_pitched=int(pitching.get("strikeOuts") or 0),
                 )
             )
-    if not rows:
-        raise RuntimeError(f"Final MLB game {game['gamePk']} has no played box-score rows")
+        if len(rows) == before:
+            raise RuntimeError(f"Final MLB game {game_pk} has no played box-score rows for {side}")
     return rows
 
 
