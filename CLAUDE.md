@@ -25,7 +25,8 @@ decision needs context.
   years occupy the first tiles of a flexible Teams row, with each linked club
   marked with a highlighter swash over the club, seasons, and teammate name.
   The outer rim and outlined nameplate reflect the
-  highest strike on that turn. Desktop play uses 120% scale, with the live strike tracker on the left
+  highest strike on that turn. Offline baseball desktop play scales the three columns
+  together with viewport height up to 120% (card51 CSS), with the live strike tracker on the left
   and the turn/game-over controls on the right. The top card uses most of the
   desktop height with the full-card-width green Expand Deck control and white
   lettering fixed below it. Collapse Deck is translucent while covering older cards.

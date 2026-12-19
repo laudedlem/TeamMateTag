@@ -545,9 +545,17 @@ body[data-offline-preview="true"][data-sport="baseball"] :is(#side-panel, #heade
 
 body[data-offline-preview="true"][data-sport="baseball"] { --bb-desktop-zoom: 1.2; }
 
+/* Keep the desktop board's proportions on short screens. Below 1200px
+   the 64px site header sits outside the scaled game. */
+@media (min-width: 901px) {
+  body[data-offline-preview="true"][data-sport="baseball"]:has(#game-screen:not([hidden]) .bb-playfield) {
+    --bb-desktop-zoom: min(1.2, tan(atan2(100dvh, 924px)));
+  }
+}
+
 @media (min-width: 901px) and (max-width: 1199px) {
   body[data-offline-preview="true"][data-sport="baseball"] #game-screen {
-    --bb-viewport-inset: 4.93rem;
+    --bb-viewport-inset: calc(64px / var(--bb-desktop-zoom) + 1.6rem);
     --bb-sticky-top: calc(64px / var(--bb-desktop-zoom) + .85rem);
     zoom: var(--bb-desktop-zoom);
   }
@@ -1376,7 +1384,7 @@ body[data-offline-preview="true"][data-sport="baseball"] #fr-screen .bb-film-lay
 
 @media (min-width: 901px) and (max-height: 1100px) {
   .bb-playfield #card-stack .bb-player-card .bb-photo-frame {
-    width: min(100%, clamp(7.3rem, 46dvh - 14.85rem - var(--bb-portrait-offset, 0rem), 19rem));
+    width: min(100%, calc(15rem - var(--bb-portrait-offset, 0rem)));
   }
   .bb-playfield #card-stack .bb-player-card .bb-career-stats > div {
     display: flex;

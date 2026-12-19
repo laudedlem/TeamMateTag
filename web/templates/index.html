@@ -10,7 +10,7 @@
   {% endif %}
   <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}?v={{ app_version }}" />
   {% if offline_preview and sport and sport.key == 'baseball' %}
-  <link rel="stylesheet" href="{{ url_for('static', filename='baseball-card.css') }}?v=card50" />
+  <link rel="stylesheet" href="{{ url_for('static', filename='baseball-card.css') }}?v=card51" />
   {% endif %}
 </head>
 <body class="dark" data-sport="{{ sport.key if sport else '' }}" data-offline-preview="{{ 'true' if offline_preview else 'false' }}" data-cross-sports-online="{{ 'true' if cross_sports_online else 'false' }}" data-launch-mode="{{ launch.mode if launch else '' }}" data-launch-date="{{ launch.date if launch else '' }}" data-launch-archive="{{ launch.archive if launch else '' }}" data-launch-game-id="{{ launch.game_id if launch else '' }}" data-launch-source="{{ launch.source if launch else '' }}" data-launch-unit="{{ launch.unit if launch else '' }}" data-launch-screen="{{ launch.screen if launch else '' }}">

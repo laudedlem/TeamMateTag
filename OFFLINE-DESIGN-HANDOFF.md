@@ -36,9 +36,10 @@ offline-ui so work resumes on the other computer; do not deploy.
 - Use efficient space and readable labels. Avoid empty padding, clipped
   text, wrapping one word pointlessly, shifting layouts, or forcing page
   scrolling just to see the current play. Resize content according to
-  viewport and actual data rather than one example. Desktop preview
-  deliberately uses 120% scale; owner likes that on a half-width 27-inch
-  monitor. Mobile keeps a stacked layout.
+  viewport and actual data rather than one example. Keep the preferred 120%
+  scale on tall desktops. Shorter baseball playfields scale all three columns
+  together to keep the card vertical and the deck control visible on laptops.
+  Mobile keeps a stacked layout.
 
 ## Baseball card specification
 
@@ -188,7 +189,7 @@ turn starts. Search must remain open, not collapse.
 ## Technical and release guardrails
 
 - Live teammatetag.com is on main, version 0.6.45 at handoff. Offline CSS/JS
-  cache suffix is card50. Only bump live version when actually releasing.
+  cache suffix is card51 for CSS and card50 for JS. Only bump live version when actually releasing.
 - Keep desktop authoritative for raw archives. Daily sync on login/early
   morning catches missed dates, dedupes into existing player careers,
   packages compact runtime/proofs and staggers verified sports uploads.
