@@ -1,7 +1,9 @@
 # TeamMateTag working instructions
 
 Read `CLAUDE.md` (especially the quick handoff) before changing the project.
-For offline UI work, also read `OFFLINE-LAPTOP.md`.
+For offline UI work, also read `OFFLINE-LAPTOP.md` and
+`OFFLINE-DESIGN-HANDOFF.md`. The latter captures the owner's design decisions
+and newest playtest feedback; do not ask them to repeat the prior chats.
 
 - Keep offline redesign changes on `offline-ui`. At the start of a session,
   check the branch and status and fast-forward from its upstream if the

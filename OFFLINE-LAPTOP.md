@@ -12,7 +12,7 @@ approved. It cannot trigger a Vercel deployment; `main` is still production.
    Internet access is needed for that first setup, but not for gameplay.
 3. Open http://127.0.0.1:5063/baseball if the browser does not open automatically.
 4. In Codex, open the extracted TeamMateTag folder as a project. Ask it to read
-   `CLAUDE.md` and this file before continuing.
+   `CLAUDE.md`, `OFFLINE-DESIGN-HANDOFF.md` and this file before continuing.
 
 The package includes the exact code checkpoint, Git history for the working
 branch, the selected compact SQLite runtime, local headshot assets and the
