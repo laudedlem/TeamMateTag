@@ -94,6 +94,8 @@ const els = {
   currentPlayerName: document.getElementById('current-player-name'),
   winPanel: document.getElementById('win-panel'),
   playoffsMobileInfoSlot: document.getElementById('playoffs-mobile-info-slot'),
+  bbPlayoffsPowerupSlot: document.getElementById('bb-playoffs-powerup-slot'),
+  bbPlayoffsWinBoard: document.getElementById('bb-playoffs-win-board'),
   playoffsSideInfo: document.getElementById('playoffs-side-info'),
   yourWinBox: document.getElementById('your-win-box'),
   yourWinName: document.getElementById('your-win-name'),
@@ -150,6 +152,8 @@ const els = {
   frFeedback: document.getElementById('fr-feedback'),
   frCardStack: document.getElementById('fr-card-stack'),
   frLineupBoard: document.getElementById('fr-lineup-board'),
+  bbFilmReplay: document.getElementById('bb-film-replay'),
+  bbFilmReplayLink: document.getElementById('bb-film-replay-link'),
   frOffenseBtn: document.getElementById('fr-offense-btn'),
   frDefenseBtn: document.getElementById('fr-defense-btn'),
   frSummaryBanner: document.getElementById('fr-summary-banner'),
@@ -230,7 +234,8 @@ const GUEST_ID_KEY = 'tt_guest_id';
 const CURRENT_SPORT = document.body.dataset.sport || '';
 const LOCAL_SOLO_SPORTS = new Set(['football', 'basketball', 'hockey']);
 const CROSS_SPORTS_ONLINE = document.body.dataset.crossSportsOnline === 'true';
-const USE_LOCAL_CROSS_SPORTS = !CROSS_SPORTS_ONLINE && LOCAL_SOLO_SPORTS.has(CURRENT_SPORT);
+const OFFLINE_PREVIEW = document.body.dataset.offlinePreview === 'true';
+const USE_LOCAL_CROSS_SPORTS = OFFLINE_PREVIEW && !!CURRENT_SPORT;
 const SPORT_START_LABELS = {
   baseball: 'Leadoff',
   basketball: 'Tipoff',
@@ -286,7 +291,7 @@ function localFilmReviewPath(suffix) {
 }
 
 function filmReviewPath(suffix) {
-  return CURRENT_SPORT === 'baseball' ? '/api/fr/' + suffix : localFilmReviewPath(suffix);
+  return CURRENT_SPORT === 'baseball' && !OFFLINE_PREVIEW ? '/api/fr/' + suffix : localFilmReviewPath(suffix);
 }
 
 function isCrossSport() {
@@ -352,6 +357,7 @@ function isOnlineMode(mode = currentMode) {
 }
 
 function onlineApiBase(mode = currentMode) {
+  if (USE_LOCAL_CROSS_SPORTS) return '/api/local/' + CURRENT_SPORT + '/' + (mode === 'po' ? 'po' : 'dr');
   if (CURRENT_SPORT === 'baseball') {
     return '/api/sports/baseball/' + (mode === 'po' ? 'po' : 'dr');
   }
@@ -667,6 +673,14 @@ function renderProfile() {
 }
 
 async function bootstrapProfile() {
+  if (OFFLINE_PREVIEW) {
+    profile = {guest_id: storedGuestId() || crypto.randomUUID(), display_name: 'Guest'};
+    saveGuestId(profile.guest_id);
+    renderProfile();
+    const account = document.getElementById('profile-card');
+    if (account) account.hidden = true;
+    return;
+  }
   profile = await api('/api/profile/bootstrap', { guest_id: storedGuestId() });
   if (profile?.guest_id) saveGuestId(profile.guest_id);
   renderProfile();
@@ -1679,7 +1693,8 @@ async function cancelFriendChallenge(challengeId, fromGameover = false, dismissO
 }
 
 async function getAutocomplete(q) {
-  const endpoint = CURRENT_SPORT === 'baseball'
+  const endpoint = USE_LOCAL_CROSS_SPORTS ? '/api/local/' + CURRENT_SPORT + '/autocomplete'
+    : CURRENT_SPORT === 'baseball'
     ? '/api/autocomplete'
     : LOCAL_SOLO_SPORTS.has(CURRENT_SPORT)
     ? (USE_LOCAL_CROSS_SPORTS ? '/api/local/' : '/api/sports/') + CURRENT_SPORT + '/autocomplete'
@@ -1720,6 +1735,9 @@ function showScreen(name) {
 }
 
 function clearModePanels() {
+  if (els.bbPlayoffsPowerupSlot) els.bbPlayoffsPowerupSlot.hidden = true;
+  if (els.bbPlayoffsWinBoard) els.bbPlayoffsWinBoard.hidden = true;
+  if (els.playoffOpeningLock) els.playoffOpeningLock.hidden = true;
   els.winPanel.hidden = true;
   els.powerupPanel.hidden = true;
   els.winPanel.style.display = 'none';
@@ -1816,7 +1834,7 @@ function pickMode(mode) {
     // Cross-sport random matchmaking is persistent. Friend/code challenges
     // remain on the established baseball contract until their sport field is
     // added to the invitations and history tables.
-    els.challengeBox.hidden = (mode === 'mp' || mode === 'po') && isCrossSport();
+    els.challengeBox.hidden = OFFLINE_PREVIEW || ((mode === 'mp' || mode === 'po') && isCrossSport());
     els.playoffConditionPicker.hidden = mode !== 'po';
     if (mode === 'po') {
       if (isCrossSport()) configureLocalPlayoffPicker();
@@ -1862,6 +1880,8 @@ function startMpPolling() {
       if (nextChain < prevChain) return;
       const needsRender = nextChain !== prevChain ||
         next.turn_index !== previousGame.turn_index ||
+        next.your_turn !== previousGame.your_turn ||
+        (Number(previousGame.countdown_seconds_remaining) > 0 && !(Number(next.countdown_seconds_remaining) > 0)) ||
         next.finished !== previousGame.finished ||
         next.last_move?.player_id !== previousGame.last_move?.player_id ||
         next.last_move?.outcome !== previousGame.last_move?.outcome ||
@@ -2010,7 +2030,7 @@ async function startBp() {
   showScreen('bp-game');
   const localModeName = 'Manager Mode';
   renderLoadingGame(localModeName, 'Loading ' + (SPORT_START_LABELS[CURRENT_SPORT] || 'Leadoff') + '...');
-  game = await api(LOCAL_SOLO_SPORTS.has(CURRENT_SPORT) ? localSoloPath('new') : '/api/bp/new',
+  game = await api(OFFLINE_PREVIEW || isCrossSport() ? localSoloPath('new') : '/api/bp/new',
     { guest_id: profile?.guest_id || storedGuestId() });
   if (game.error) {
     alert('error: ' + game.error);
@@ -2052,7 +2072,8 @@ function renderLoadingGame(label, prompt) {
   clearModePanels();
   els.turnCard.hidden = false;
   els.turnLabel.textContent = label;
-  els.timer.textContent = '...';
+  if (usesBaseballCards()) paintTurnClock(null);
+  else els.timer.textContent = '...';
   els.currentPlayerName.textContent = prompt;
   els.feedback.innerHTML = '';
   els.cardStack.innerHTML = '';
@@ -2069,6 +2090,7 @@ function renderLoadingFilmReview() {
   els.frFeedback.innerHTML = '';
   els.frCardStack.innerHTML = '';
   els.frLineupBoard.innerHTML = '';
+  renderBaseballFilmReplay([], [], -1);
   els.frTeamInput.disabled = true;
   setFrSeasonInputsDisabled(true);
 }
@@ -2162,9 +2184,11 @@ function showGameOverBanner() {
   clearInterval(countdownInterval);
   activeGuessContextKey = '';
   clearGuessEntry();
+  setGuessDisabled(true);
   els.timer.classList.remove('countdown');
   els.turnCard.hidden = true;
   els.gameOverBanner.hidden = false;
+  if (usesBaseballCards()) placePlayoffsInfoPanels();
   clearInterval(mpRematchPollInterval);
   els.mpRematchStatus.hidden = true;
   els.mpRematchStatus.textContent = '';
@@ -2217,8 +2241,8 @@ function showGameOverBanner() {
     els.playAgainBtn.hidden = false;
     els.requeueBtn.hidden = true;
     els.winnerText.textContent = `Lineup of ${game.longest_chain}.`;
-    els.gameOverSummary.textContent = 'Time Expired. Try to Beat Your Longest Lineup.';
-    els.playAgainBtn.textContent = ({ football: 'Run it back', basketball: 'Shoot again', hockey: 'Skate again' })[CURRENT_SPORT] || 'Take more cuts';
+    els.gameOverSummary.textContent = usesBaseballCards() ? 'Pitch Clock Expired.' : 'Time Expired. Try to Beat Your Longest Lineup.';
+    els.playAgainBtn.textContent = ({ football: 'Run it back', basketball: 'Shoot again', hockey: 'Skate again' })[CURRENT_SPORT] || 'Take More Cuts';
   }
 }
 
@@ -2277,34 +2301,66 @@ async function requeueForNewMatch(message, options = {}) {
   });
 }
 
+function paintTurnClock(seconds, countdown = false) {
+  if (!usesBaseballCards()) {
+    els.timer.textContent = seconds == null ? '--' : countdown ? String(Math.ceil(seconds)) : `${seconds.toFixed(1)}s`;
+    return;
+  }
+  const ticks = seconds == null ? null : Math.ceil(Math.max(0, seconds) * 100);
+  const face = ticks == null ? '--.--' : `${String(Math.floor(ticks / 100)).padStart(2, '0')}.${String(ticks % 100).padStart(2, '0')}`;
+  els.timer.classList.toggle('bb-clock-low', seconds != null && !countdown && seconds <= 5);
+  const label = seconds == null ? 'Pitch clock idle' : `${Math.ceil(seconds)} seconds left`;
+  if (els.timer.getAttribute('aria-label') !== label) els.timer.setAttribute('aria-label', label);
+  const previous = els.timer.dataset.face || '';
+  if (previous === face) return;
+  const segments = ['012345', '12', '01346', '01236', '1256', '02356', '023456', '012', '0123456', '012356'];
+  if (previous.length !== face.length) {
+    const paths = [
+      'M6 1H18L22 5L18 9H6L2 5Z', 'M22 6L26 10V20L22 24L18 20V10Z',
+      'M22 25L26 29V39L22 43L18 39V29Z', 'M6 40H18L22 44L18 48H6L2 44Z',
+      'M4 25L8 29V39L4 43L0 39V29Z', 'M4 6L8 10V20L4 24L0 20V10Z', 'M8 20H17L22 24L17 28H8L3 24Z',
+    ];
+    const digit = `<svg viewBox="0 0 26 49" aria-hidden="true">${paths.map(path => `<path d="${path}"/>`).join('')}</svg>`;
+    els.timer.innerHTML = `${digit.repeat(face.length - 3)}<span class="bb-clock-fraction" aria-hidden="true"><i></i>${digit.repeat(2)}</span>`;
+  }
+  const digits = els.timer.querySelectorAll('svg');
+  [...face.replace('.', '')].forEach((digit, index) => {
+    if (previous.length === face.length && previous.replace('.', '')[index] === digit) return;
+    const lit = digit === '-' ? '6' : segments[Number(digit)];
+    [...digits[index].children].forEach((segment, i) => segment.classList.toggle('lit', lit.includes(String(i))));
+  });
+  els.timer.dataset.face = face;
+}
+
 function resetTurnTimer() {
   clearInterval(timerInterval);
   if (!(isOnlineMode() || currentMode === 'bp')) {
-    els.timer.textContent = '--';
+    paintTurnClock(null);
     activeTimerKey = '';
     return;
   }
   if (!game || game.finished) {
-    els.timer.textContent = '--';
+    paintTurnClock(null);
     activeTimerKey = '';
     return;
   }
   activeTimerKey = timerKey(game);
   turnLocalStart = performance.now() / 1000;
   const startRemaining = game.remaining_seconds;
+  const digitalClock = usesBaseballCards();
   els.timer.title = 'Seconds Left';
-  els.timer.textContent = startRemaining.toFixed(1) + 's';
+  paintTurnClock(startRemaining);
   timerInterval = setInterval(() => {
     const elapsed = performance.now() / 1000 - turnLocalStart;
     const remaining = Math.max(0, startRemaining - elapsed);
-    els.timer.textContent = remaining.toFixed(1) + 's';
-    els.timer.style.color = remaining < 5 ? '#ff5b3a' : '';
+    paintTurnClock(remaining);
+    if (!digitalClock) els.timer.style.color = remaining < 5 ? '#ff5b3a' : '';
     if (remaining <= 0) {
       clearInterval(timerInterval);
       if (currentMode === 'bp') onBpTimeout();
       else onMpTimeout();
     }
-  }, 100);
+  }, digitalClock ? 16 : 100);
 }
 
 function setGuessDisabled(disabled) {
@@ -2387,7 +2443,7 @@ function runOpeningCountdown() {
       autoFocusGuessInput();
       return;
     }
-    els.timer.textContent = String(Math.ceil(left));
+    paintTurnClock(left, true);
   };
 
   update();
@@ -2465,7 +2521,7 @@ async function onMpTimeout() {
 async function onBpTimeout() {
   if (bpTimeoutInFlight || !game?.game_id) return;
   bpTimeoutInFlight = true;
-  const path = LOCAL_SOLO_SPORTS.has(CURRENT_SPORT) ? localSoloPath('timeout') : '/api/bp/timeout';
+  const path = OFFLINE_PREVIEW || isCrossSport() ? localSoloPath('timeout') : '/api/bp/timeout';
   try {
     for (let attempt = 0; attempt < 6; attempt += 1) {
       const next = await api(path, { game_id: game.game_id });
@@ -2494,7 +2550,7 @@ async function submitMove({ raw, player_id }) {
   closeAutocomplete();
   els.guessInput.value = '';
   const path = currentMode === 'bp'
-    ? (LOCAL_SOLO_SPORTS.has(CURRENT_SPORT) ? localSoloPath('move') : '/api/bp/move')
+    ? (OFFLINE_PREVIEW || isCrossSport() ? localSoloPath('move') : '/api/bp/move')
     : onlineApiBase() + '/move';
   const previousChainLength = game.chain?.length || 0;
   const nextGame = await api(path, {
@@ -2732,7 +2788,7 @@ function compactPowerupHint(powerup) {
   const key = powerup?.key || powerup?.powerup_key || '';
   const sport = CURRENT_SPORT || 'baseball';
   const map = {
-    bubblegum: '40+ HR season. +5s',
+    bubblegum: '40+ HR/season. +5s',
     pine_tar: '200+ K season. +5s',
     bat_donut: 'Silver Slugger. +5s',
     sunglasses: 'All-Star. +5s',
@@ -2940,12 +2996,12 @@ function renderWinBox(box, nameEl, descEl, pipsEl, condition, boxKey, side) {
 
 function renderWinConditions() {
   const isPo = currentMode === 'po' && game?.win_conditions;
-  placePlayoffsInfoPanels();
   els.winPanel.hidden = !isPo;
   els.winPanel.style.display = isPo ? '' : 'none';
   if (!isPo) return;
   if (renderedWinGameId !== game.game_id) {
     expandedWinBoxes.clear();
+    if (els.bbPlayoffsWinBoard) els.bbPlayoffsWinBoard.open = false;
     renderedWinGameId = game.game_id || '';
   }
   const your = game.win_conditions.your_condition;
@@ -2957,16 +3013,26 @@ function renderWinConditions() {
 }
 
 function playoffsInfoBelongsInSideRail() {
-  return currentMode === 'po' && window.matchMedia?.('(min-width: 901px)').matches;
+  return currentMode === 'po' && !usesBaseballCards() && window.matchMedia?.('(min-width: 901px)').matches;
 }
 
 function placePlayoffsInfoPanels() {
   const sideRail = playoffsInfoBelongsInSideRail();
+  const baseballRail = els.bbPlayoffsPowerupSlot;
+  const baseballWins = els.bbPlayoffsWinBoard;
   const target = sideRail ? els.playoffsSideInfo : els.playoffsMobileInfoSlot;
+  const powerupTarget = currentMode === 'po' && baseballRail ? baseballRail : target;
+  const winTarget = currentMode === 'po' && baseballWins ? baseballWins : target;
   els.sidePanel?.parentElement?.classList.toggle('playoffs-wide-side-rail', !!sideRail);
   if (!target || !els.winPanel || !els.powerupPanel) return;
-  if (els.winPanel.parentElement !== target) target.appendChild(els.winPanel);
-  if (els.powerupPanel.parentElement !== target) target.appendChild(els.powerupPanel);
+  if (baseballRail) {
+    baseballRail.hidden = powerupTarget !== baseballRail || els.powerupPanel.hidden || els.turnCard.hidden;
+  }
+  if (baseballWins) {
+    baseballWins.hidden = winTarget !== baseballWins || els.winPanel.hidden || els.turnCard.hidden;
+  }
+  if (els.winPanel.parentElement !== winTarget) winTarget.appendChild(els.winPanel);
+  if (els.powerupPanel.parentElement !== powerupTarget) powerupTarget.appendChild(els.powerupPanel);
   if (sideRail) {
     els.powerupPanel.open = true;
     els.powerupPanel.dataset.sideRailOpen = 'true';
@@ -3008,8 +3074,7 @@ function renderMpGame() {
   if (activePowerupKey) els.turnCard.classList.add('powerup-' + powerupClass(activePowerupKey));
   els.timer.classList.toggle('your-turn', !!game.your_turn);
   els.timer.classList.toggle('opponent-turn', !game.your_turn);
-  setGuessDisabled(game.finished || (game.countdown_seconds_remaining || 0) > 0 || !game.your_turn);
-  els.guessInput.placeholder = game.your_turn ? 'Type a Name (First or Last)...' : '';
+  els.guessInput.placeholder = game.your_turn ? (usesBaseballCards() ? 'Player Name' : 'Type a Name (First or Last)...') : '';
   const prompt = currentMode === 'po' && game.powerups?.active_turn_powerup
     ? 'Name a Player Linked to'
     : 'Name a TeamMate of';
@@ -3028,7 +3093,6 @@ function renderMpGame() {
   els.outSection.hidden = !els.toggleOut.checked;
   lastChainLength = game.chain.length;
   animateNewestCard = false;
-  autoFocusGuessInput();
 }
 
 function countdownKey(state) {
@@ -3053,11 +3117,12 @@ function timerKey(state) {
 function syncMpClock(previousState, nextState, opts = {}) {
   if (!isOnlineMode() || !nextState) return;
   if (nextState.finished) {
+    setGuessDisabled(true);
     clearInterval(countdownInterval);
     clearInterval(timerInterval);
     activeCountdownKey = '';
     activeTimerKey = '';
-    els.timer.textContent = '0.0s';
+    paintTurnClock(0);
     return;
   }
   const nextCountdown = Number(nextState.countdown_seconds_remaining || 0);
@@ -3072,6 +3137,9 @@ function syncMpClock(previousState, nextState, opts = {}) {
   clearInterval(countdownInterval);
   els.timer.classList.remove('countdown');
   activeCountdownKey = '';
+  // The first zero-countdown poll can cancel the local interval before its final tick.
+  const wasDisabled = els.guessInput.disabled;
+  setGuessDisabled(!nextState.your_turn);
 
   const nextTimer = Number(nextState.remaining_seconds || 0);
   const prevTimer = Number(previousState?.remaining_seconds || 0);
@@ -3085,6 +3153,7 @@ function syncMpClock(previousState, nextState, opts = {}) {
   if (opts.force || changedTurn || drifted || timerKey(nextState) !== activeTimerKey) {
     resetTurnTimer();
   }
+  if (wasDisabled || changedTurn) autoFocusGuessInput();
 }
 
 function startRematchPolling() {
@@ -3183,12 +3252,14 @@ function startRematchPolling() {
 
 function renderBpGame() {
   clearModePanels();
+  els.turnCard.classList.remove('your-turn', 'opponent-turn', 'playoffs-opening-locked', 'playoffs-powerup-active');
+  els.turnCard.querySelector('.turn-prompt .muted').textContent = 'Name a TeamMate of';
   syncGuessEntryContext(game);
-  els.turnLabel.textContent = game.mode_name || 'Manager Mode';
+  els.turnLabel.textContent = usesBaseballCards() ? '' : (game.mode_name || 'Manager Mode');
   els.currentPlayerName.textContent = game.current_player.name;
   els.timer.title = 'Seconds Left';
   setGuessDisabled(game.finished || (game.countdown_seconds_remaining || 0) > 0);
-  els.guessInput.placeholder = 'Type a Name (First or Last)...';
+  els.guessInput.placeholder = usesBaseballCards() ? 'Player Name' : 'Type a Name (First or Last)...';
 
   renderMoveFeedbackInto(els.feedback, game.last_move, game);
   renderCardStack(game.chain, game.strikes, true, animateNewestCard);
@@ -3210,6 +3281,10 @@ function renderPowerups() {
     els.powerupPanel.open = false;
     els.powerupPanel.dataset.initialized = 'true';
   }
+  if (isPo && els.bbPlayoffsPowerupSlot && els.powerupPanel.dataset.gameId !== game.game_id) {
+    els.powerupPanel.open = window.matchMedia('(min-width: 901px)').matches;
+    els.powerupPanel.dataset.gameId = game.game_id;
+  }
   if (!isPo) return;
   const your = game.powerups.your_powerups || [];
   const opp = game.powerups.opponent_powerups || [];
@@ -3228,7 +3303,7 @@ function renderPowerups() {
     : game.your_turn
     ? (game.powerups.turn_powerup_used ? 'Powerup Used This Turn' : 'One Use Each Game')
     : ((game.countdown_seconds_remaining || 0) > 0 ? 'Powerups Open After the First Play' : 'Available On Your Turn');
-  els.yourPowerupName.textContent = `Your Powerups - ${availability}`;
+  els.yourPowerupName.textContent = els.bbPlayoffsPowerupSlot ? availability : `Your Powerups - ${availability}`;
   els.oppPowerupName.textContent = 'Opponent Powerups';
   els.yourPowerupDesc.innerHTML = your.length
     ? your.map((powerup) => powerupButtonHtml(powerup, buttonsDisabled || powerup.used, buttonState)).join('')
@@ -3262,6 +3337,10 @@ function renderCardStack(chain, allStrikes, showStrikes, animateNewest = false) 
   // Do not erase the visible lineup for a transient polling response.
   const reversed = Array.isArray(chain) ? chain.slice().reverse() : [];
   const currentGameId = game?.game_id || '';
+  if (usesBaseballCards()) {
+    renderBaseballDeck(chain, currentGameId, showStrikes);
+    return;
+  }
   if (currentGameId && currentGameId !== mobileChainGameId) {
     mobileChainExpanded = false;
     mobileChainGameId = currentGameId;
@@ -3343,6 +3422,323 @@ function playerTeamColors(stints) {
     .slice(0, 3);
 }
 
+const MLB_MARKS = {
+  ANA: [108, 'Angels'], ARI: [109, 'Diamondbacks'], AZ: [109, 'Diamondbacks'],
+  ATL: [144, 'Braves'], ATH: [133, 'Athletics'], OAK: [133, 'Athletics'], BAL: [110, 'Orioles'],
+  BOS: [111, 'Red Sox'], CHA: [145, 'White Sox'], CHN: [112, 'Cubs'], CIN: [113, 'Reds'],
+  CLE: [114, 'Guardians'], COL: [115, 'Rockies'], DET: [116, 'Tigers'], FLO: [146, 'Marlins'],
+  HOU: [117, 'Astros'], KCA: [118, 'Royals'], LAA: [108, 'Angels'], LAN: [119, 'Dodgers'],
+  MIA: [146, 'Marlins'], MIL: [158, 'Brewers'], MIN: [142, 'Twins'], MON: [120, 'Expos'],
+  NYA: [147, 'Yankees'], NYN: [121, 'Mets'], PHI: [143, 'Phillies'], PIT: [134, 'Pirates'],
+  SDN: [135, 'Padres'], SEA: [136, 'Mariners'], SFN: [137, 'Giants'], SLN: [138, 'Cardinals'],
+  TBA: [139, 'Rays'], TEX: [140, 'Rangers'], TOR: [141, 'Blue Jays'], WAS: [120, 'Nationals'],
+};
+
+const MLB_SECONDARY_COLORS = {
+  ARI:'#30CED8', ATH:'#EFB21E', ATL:'#13274F', BAL:'#27251F', BOS:'#0C2340', CHA:'#C4CED4',
+  CHN:'#CC3433', CIN:'#27251F', CLE:'#00385D', COL:'#C4CED4', DET:'#FA4616', HOU:'#002D62',
+  KCA:'#BD9B60', LAA:'#003263', LAN:'#EF3E42', MIA:'#EF3340', MIL:'#FFC52F', MIN:'#D31145',
+  MON:'#E4002B', NYA:'#C4CED4', NYN:'#FF5910', PHI:'#002D72', PIT:'#FDB827', SDN:'#FFC425',
+  SEA:'#005C5C', SFN:'#27251F', SLN:'#0C2340', TBA:'#8FBCE6', TEX:'#C0111F', TOR:'#E8291C', WAS:'#14225A',
+};
+
+function baseballCardTeamColors(stints) {
+  const aliases = { AZ: 'ARI', ANA: 'LAA', FLO: 'MIA', OAK: 'ATH' };
+  const teams = sortedPlayerStints(stints.map(stint => ({...stint,
+    color_team_id: aliases[stint.team_id] || stint.team_id || stint.color_team_id,
+  })));
+  const primary = id => id === 'MON' ? '#153E7E' : TEAM_PRIMARY_COLORS.baseball[id];
+  const colors = teams.map(team => primary(team.colorId)).filter(Boolean).slice(0, 3);
+  if (teams.length === 1 && colors.length) colors.push(MLB_SECONDARY_COLORS[teams[0].colorId]);
+  return colors.filter(Boolean);
+}
+
+function usesBaseballCards() {
+  return OFFLINE_PREVIEW && CURRENT_SPORT === 'baseball';
+}
+
+function baseballDisplayTeam(teamName, teamId) {
+  return teamId === 'CLE' || /^Cleveland(?:\s+(?:Indians|Guardians))?$/i.test(teamName || '')
+    ? 'Cleveland Guardians' : teamName;
+}
+
+function mlbTeamMark(teamId, teamName) {
+  const displayName = baseballDisplayTeam(teamName, teamId);
+  const mark = MLB_MARKS[teamId] || Object.values(MLB_MARKS)
+    .find(([, name]) => displayName?.endsWith(name));
+  const historical = teamId === 'MON' || displayName?.endsWith('Expos');
+  const label = historical ? 'Expos' : displayName?.endsWith('Devil Rays') ? 'Devil Rays' : mark?.[1] || displayName || teamId;
+  const emblem = historical ? null : mark?.[0];
+  const logo = emblem ? `<img src="/static/mlb-marks/${emblem}.svg" alt="" loading="lazy" width="26" height="26">`
+    : `<span class="bb-team-monogram" aria-hidden="true">${escapeHtml(teamId || '')}</span>`;
+  return {label, logo};
+}
+
+function baseballHeader(player, isSeed) {
+  return `<div class="bb-card-header"><h3>${escapeHtml(player.name)}</h3>
+    ${isSeed ? '<span class="bb-seed-label" aria-label="Leadoff"><span class="bb-seed-full" aria-hidden="true">LEADOFF</span><span class="bb-seed-split" aria-hidden="true">LEAD/<br>OFF</span></span>' : ''}</div>`;
+}
+
+function baseballStatPanel(title, stats, season = false) {
+  if (!stats?.length) return '';
+  return `<section class="bb-stat-panel${season ? ' bb-season-panel' : ''}"><h4>${title}</h4><dl class="bb-career-stats">${stats.map(({label, value, year}) =>
+    `<div><dt>${escapeHtml(label)}</dt><dd>${escapeHtml(typeof value === 'number' ? value.toLocaleString('en-US') : value)}${season && year ? ` <small>${escapeHtml(String(year))}</small>` : ''}</dd></div>`).join('')}</dl></section>`;
+}
+
+function shortBaseballYears(years) {
+  return years.replace(
+    /\b(\d{2})(\d{2})-(\d{2})(\d{2})\b/g,
+    (span, firstCentury, start, lastCentury, end) => firstCentury === lastCentury ? `${firstCentury}${start}-${end}` : span,
+  );
+}
+
+function baseballTeamKey(teamId, teamName) {
+  const aliases = { AZ: 'ARI', ANA: 'LAA', FLO: 'MIA' };
+  const id = aliases[teamId] || teamId;
+  return `${id}:${mlbTeamMark(id, teamName).label}`;
+}
+
+function baseballStintYears(stint) {
+  const years = new Set();
+  const addRange = (start, end) => {
+    for (let year = start; year <= end; year += 1) years.add(year);
+  };
+  for (const part of (stint.years || '').split(',')) {
+    const range = part.trim().match(/^(\d{4})(?:\s*[-\u2013]\s*(\d{4}|\d{2}))?$/);
+    if (!range) continue;
+    const start = Number(range[1]);
+    let end = Number(range[2] || start);
+    if (range[2]?.length === 2) {
+      end += Math.floor(start / 100) * 100;
+      if (end < start) end += 100;
+    }
+    addRange(start, end);
+  }
+  if (!years.size && Number.isInteger(stint.start)) addRange(stint.start, stint.end || stint.start);
+  return years;
+}
+
+function baseballYearRuns(years, twoDigits = false) {
+  const runs = [];
+  for (const year of [...years].sort((a, b) => a - b)) {
+    const last = runs.at(-1);
+    if (last && last[1] === year - 1) last[1] = year;
+    else runs.push([year, year]);
+  }
+  if (twoDigits) {
+    const yy = year => String(year).slice(-2);
+    return runs.map(([start, end]) => start === end ? yy(start) : `${yy(start)}-${yy(end)}`);
+  }
+  return runs.map(([start, end]) => shortBaseballYears(formatYears(start, end)));
+}
+
+function baseballPreviousName(player) {
+  if (!player) return '';
+  const [first = '', ...rest] = (player.name || '').split(/\s+/);
+  const given = player.name_first || first;
+  const last = player.name_last || rest.join(' ');
+  return given && last ? `${given[0]}. ${last}` : player.name;
+}
+
+function baseballPlayTimeline(chain, trackStrikes) {
+  const counts = new Map();
+  return chain.map((player, index) => {
+    const powerup = player.link_meta_with_prev?.type === 'powerup' ? player.link_meta_with_prev : null;
+    const links = new Map();
+    let highest = 0;
+    for (const row of powerup || !index ? [] : player.shared_with_prev || []) {
+      const key = `${row.team_id}:${row.season}`;
+      if (links.has(key)) continue;
+      const strike = trackStrikes ? Math.min(3, (counts.get(key) || 0) + 1) : 0;
+      counts.set(key, strike);
+      highest = Math.max(highest, strike);
+      links.set(key, {...row, strike});
+    }
+    return {links: [...links.values()], highest, powerup, previous: chain[index - 1]};
+  });
+}
+
+function baseballTeamTiles(stints, play) {
+  const career = new Map();
+  for (const stint of stints) {
+    const key = baseballTeamKey(stint.team_id, stint.team_name);
+    const team = career.get(key) || {...stint, years: new Set()};
+    for (const year of baseballStintYears(stint)) team.years.add(year);
+    career.set(key, team);
+  }
+  const linked = new Map();
+  for (const row of play?.links || []) {
+    const year = Number(row.season);
+    if (!Number.isInteger(year)) continue;
+    const rowKey = baseballTeamKey(row.team_id, row.team_name);
+    const careerKey = baseballTeamKey(row.team_id, '').split(':')[0];
+    const key = career.has(rowKey) ? rowKey : [...career].find(([id, team]) =>
+      id.startsWith(`${careerKey}:`) && team.years.has(year))?.[0] || rowKey;
+    const team = career.get(key);
+    const tile = linked.get(key) || {...(team || row), years: new Set(), linked: true, strike: 0};
+    tile.years.add(year);
+    tile.strike = Math.max(tile.strike, row.strike || 0);
+    linked.set(key, tile);
+    team?.years.delete(year);
+  }
+  const escape = (play?.powerup?.shared_franchises || []).map(({franchise_id, name}) => ({
+    team_id: franchise_id, team_name: name, years: new Set(), linked: true, escape: true,
+  }));
+  return [...linked.values(), ...escape, ...[...career.values()].filter(team => team.years.size)];
+}
+
+function fitBaseballCardName(name) {
+  const width = name.clientWidth;
+  if (!width) return;
+  name.style.fontSize = '';
+  name.classList.remove('bb-name-wrap');
+  const maxSize = Number.parseFloat(getComputedStyle(name).fontSize);
+  if (name.scrollWidth > width) {
+    name.style.fontSize = `${Math.max(19, Math.floor(maxSize * width / name.scrollWidth))}px`;
+    if (name.scrollWidth > width) name.classList.add('bb-name-wrap');
+  }
+}
+
+if (usesBaseballCards()) {
+  window.addEventListener('resize', () => {
+    document.querySelectorAll('.bb-player-card .bb-card-header h3').forEach(fitBaseballCardName);
+  });
+}
+
+function makeBaseballCard(player, isSeed, options) {
+  const showTeams = options.showTeams !== false;
+  const card = document.createElement('article');
+  const hit = player.win_condition_hit ? (options.winConditionSide === game?.your_side ? ' bb-hit-you' : ' bb-hit-opponent') : '';
+  card.className = 'bb-player-card' + hit;
+  const play = isSeed ? null : options.play;
+  if (play?.highest) card.dataset.strike = play.highest;
+  const stints = player.team_stints || [];
+  const colors = showTeams ? baseballCardTeamColors(stints) : [];
+  if (colors.length === 2) card.dataset.cardColors = '2';
+  for (let i = 0; i < 3; i += 1) card.style.setProperty(`--bb-team-${i + 1}`, colors[i] || colors[0] || '#343b46');
+  const data = player.baseball_card || {};
+  const awards = Object.entries(data.awards || {});
+  const years = shortBaseballYears(formatYears(player.debut_year, player.final_year));
+  const seasonUnit = data.seasons === 1 ? 'Season' : 'Seasons';
+  const teamRows = showTeams ? baseballTeamTiles(stints, play).map(tile => {
+    const {label, logo} = mlbTeamMark(tile.team_id, tile.team_name);
+    const years = baseballYearRuns(tile.years);
+    const previous = tile.linked ? baseballPreviousName(play?.previous) : '';
+    const description = [label, years.join(', '), tile.escape ? 'shared franchise' : '',
+      previous ? `with ${play.previous.name}` : '', tile.strike ? `strike ${tile.strike}` : ''].filter(Boolean).join(', ');
+    return `<li${tile.linked ? ` class="bb-team-linked"${tile.strike ? ` data-strike="${tile.strike}"` : ''}` : ''} title="${escapeHtml(description)}">${logo}
+      <span class="bb-team-caption"><b>${escapeHtml(label)}</b>
+      ${years.length ? `<span class="bb-team-years">${years.map(escapeHtml).join(',<wbr> ')}</span>` : ''}
+      ${previous ? `<span class="bb-team-predecessor">${escapeHtml(previous)}</span>` : ''}</span></li>`;
+  }) : [];
+  const teamRowsHtml = [];
+  let rowCount = Math.ceil(teamRows.length / 4);
+  for (let start = 0; rowCount > 0; rowCount -= 1) {
+    const size = Math.ceil((teamRows.length - start) / rowCount);
+    teamRowsHtml.push(`<ul style="--bb-team-columns: ${size}">${teamRows.slice(start, start + size).join('')}</ul>`);
+    start += size;
+  }
+  card.innerHTML = baseballHeader(player, isSeed) + `
+    <div class="bb-card-field">
+    <div class="bb-card-photo-field"${awards.length > 6 ? ` style="--bb-extra-honors: ${awards.length - 6}"` : ''}>
+      ${awards.length ? `<section class="bb-awards"><h4>Honors</h4><ul>${awards.map(([label, count]) =>
+        `<li><span>${escapeHtml(label)}</span><b>${count > 1 ? `${count}x` : ''}</b></li>`).join('')}</ul></section>` : ''}
+      <div class="bb-photo-frame">
+        <div class="bb-portrait"><span>${escapeHtml((player.name || '?').split(/\s+/).slice(0, 2).map(x => x[0]).join(''))}</span></div>
+        ${showTeams && data.seasons ? `<div class="bb-season-count"><b>${escapeHtml(String(data.seasons))}</b><br>${seasonUnit}</div>` : ''}
+      </div>
+      <div class="bb-card-bio">${player.primary_pos ? `<strong class="bb-position">${escapeHtml(player.primary_pos)}</strong>` : ''}
+        <div class="bb-bio-career">
+          ${years ? `<span class="bb-career-years">${escapeHtml(years)}</span>` : ''}
+          ${data.flag ? `<img src="/static/flags/${escapeHtml(data.flag)}.svg" alt="${escapeHtml(data.country)}" title="Born in ${escapeHtml(data.country)}" width="27" height="18">` : ''}
+        </div>
+      </div>
+    </div>
+    ${teamRowsHtml.length ? `<section class="bb-card-teams" aria-label="Teams"${teamRowsHtml.length > 1 ? ' data-multi-row' : ''}>${teamRowsHtml.join('')}
+      ${play?.powerup ? `<p class="bb-team-escape">${escapeHtml(play.powerup.powerup_label || 'Powerup')}${play.powerup.qualification ? `: ${escapeHtml(play.powerup.qualification)}` : ''}</p>` : ''}</section>` : ''}
+    </div>
+    ${baseballStatPanel('Career Record', data.stats)}
+    ${baseballStatPanel('Season Record', data.season_records, true)}`;
+  const name = card.querySelector('.bb-card-header h3');
+  requestAnimationFrame(() => fitBaseballCardName(name));
+  if (player.headshot_url) {
+    const img = document.createElement('img');
+    img.alt = player.name;
+    img.src = gameHeadshotUrl(player.headshot_url);
+    img.decoding = 'async';
+    img.onload = () => card.querySelector('.bb-portrait span')?.remove();
+    img.onerror = () => img.remove();
+    card.querySelector('.bb-portrait').append(img);
+  }
+  return card;
+}
+
+const baseballDeckWidthObserver = new ResizeObserver(([{target}]) => {
+  target.parentElement?.style.setProperty('--bb-deck-width', getComputedStyle(target).width);
+});
+
+let baseballDeckOverlapFrame = 0;
+function updateBaseballDeckOverlap() {
+  if (baseballDeckOverlapFrame) return;
+  baseballDeckOverlapFrame = requestAnimationFrame(() => {
+    baseballDeckOverlapFrame = 0;
+    const deck = els.cardStack.querySelector('.bb-deck[open]');
+    if (!deck) return;
+    const button = deck.querySelector('summary').getBoundingClientRect();
+    const overlaps = [...deck.querySelectorAll('.bb-deck-cards > .bb-player-card')].some(card => {
+      const box = card.getBoundingClientRect();
+      return box.top < button.bottom - 1 && box.bottom > button.top + 1;
+    });
+    deck.toggleAttribute('data-overlap', overlaps);
+  });
+}
+
+function renderBaseballDeck(chain, gameId, showStrikes) {
+  const stack = els.cardStack;
+  const previous = stack.querySelector('.bb-deck');
+  const wasOpen = previous?.open && stack.dataset.deckGame === gameId;
+  stack.dataset.deckGame = gameId;
+  stack.classList.add('bb-card-stack');
+  baseballDeckWidthObserver.disconnect();
+  stack.replaceChildren();
+  if (!chain?.length) return;
+  const timeline = baseballPlayTimeline(chain, showStrikes);
+  const makeCard = index => makeBaseballCard(chain[index], index === 0, {
+    winConditionSide: chainSideForIndex(index), play: timeline[index],
+  });
+  const topCard = makeCard(chain.length - 1);
+  stack.append(topCard);
+  if (chain.length < 2) return;
+  const deck = document.createElement('details');
+  deck.className = 'bb-deck';
+  deck.open = !!wasOpen;
+  const summary = document.createElement('summary');
+  summary.innerHTML = '<span class="bb-deck-open">Expand Deck</span><span class="bb-deck-close">Collapse Deck</span>';
+  deck.append(summary);
+  const older = document.createElement('div');
+  older.className = 'bb-deck-cards';
+  const renderOlder = () => {
+    if (!deck.open || older.childElementCount) return;
+    for (let index = chain.length - 2; index >= 0; index -= 1) older.append(makeCard(index));
+  };
+  deck.addEventListener('toggle', () => {
+    renderOlder();
+    if (!deck.open) deck.removeAttribute('data-overlap');
+    updateBaseballDeckOverlap();
+  });
+  deck.append(older);
+  stack.append(deck);
+  stack.style.setProperty('--bb-deck-width', getComputedStyle(topCard).width);
+  baseballDeckWidthObserver.observe(topCard);
+  if (!stack.dataset.deckScrollReady) {
+    stack.dataset.deckScrollReady = 'true';
+    window.addEventListener('scroll', updateBaseballDeckOverlap, {passive: true});
+    window.addEventListener('resize', updateBaseballDeckOverlap);
+  }
+  renderOlder();
+  updateBaseballDeckOverlap();
+}
+
 function sortedPlayerStints(stints) {
   const totals = new Map();
   (stints || []).forEach((stint) => {
@@ -3414,6 +3810,7 @@ function nameFitClass(name) {
 }
 
 function makePlayerCard(player, isSeed, options = {}) {
+  if (usesBaseballCards()) return makeBaseballCard(player, isSeed, options);
   const showTeams = options.showTeams !== false;
   const playerCard = document.createElement('div');
   const winHitClass = player.win_condition_hit
@@ -3540,6 +3937,10 @@ function renderLineup(chain) {
 }
 
 function renderOut(strikes) {
+  if (usesBaseballCards()) {
+    renderBaseballStrikeTracker(strikes);
+    return;
+  }
   const burned = strikes.filter((s) => s.count >= 3);
   if (burned.length === 0) {
     els.outEmpty.hidden = false;
@@ -3558,6 +3959,142 @@ function renderOut(strikes) {
       </li>`;
     }).join('');
   }
+}
+
+function sizeBaseballStrikeTracker(tracker) {
+  if (!tracker.getClientRects().length) return;
+  const desktop = window.matchMedia('(min-width: 901px)').matches;
+  const style = getComputedStyle(tracker);
+  const available = parseFloat(style.minHeight) - 2 * parseFloat(style.rowGap);
+  const groups = [...tracker.querySelectorAll('.bb-strike-group')].map(section => {
+    const paper = section.querySelector('.bb-strike-paper');
+    const list = paper.firstElementChild;
+    const header = section.querySelector('h3').offsetHeight + section.offsetHeight - section.clientHeight;
+    return {section, paper, list, header, open: !paper.hidden, scroll: paper.scrollTop};
+  });
+  if (!desktop) {
+    for (const group of groups) {
+      group.section.removeAttribute('data-dense');
+      const cap = parseFloat(getComputedStyle(group.paper).maxHeight);
+      if (group.open && group.list.childElementCount > 1 && group.list.offsetHeight > cap) group.section.setAttribute('data-dense', '');
+      if (group.open && group.paper.scrollTop !== group.scroll) group.paper.scrollTop = group.scroll;
+    }
+    return;
+  }
+  const measure = (group, dense) => ({
+    want: group.header + group.list.offsetHeight + 1,
+    minimum: group.header + (group.open ? Math.max(8, ...[...group.list.children]
+      .slice(0, dense ? 2 : 1).map(item => item.offsetHeight)) + 1 : 0),
+  });
+  for (const group of groups) group.section.removeAttribute('data-dense');
+  const single = groups.map(group => measure(group, false));
+  let layout = single;
+  let mask = 0;
+  if (single.reduce((sum, row) => sum + Math.max(row.minimum, row.want), 0) > available) {
+    for (const group of groups) group.section.toggleAttribute('data-dense', group.open && group.list.childElementCount > 1);
+    const double = groups.map(group => measure(group, true));
+    let best = Infinity;
+    // Borrow unused rows first; compact the fewest sections that can avoid scroll.
+    for (let choice = 1; choice < 8; choice += 1) {
+      if (groups.some((group, index) => (choice & (1 << index)) && (!group.open || group.list.childElementCount < 2))) continue;
+      const rows = single.map((row, index) => choice & (1 << index) ? double[index] : row);
+      const total = rows.reduce((sum, row) => sum + Math.max(row.want, row.minimum), 0);
+      if (total > available) continue;
+      const score = groups.filter((_, index) => choice & (1 << index)).length * 10 +
+        (choice & 1 ? 4 : 0) + (choice & 2 ? 2 : 0) + (choice & 4 ? 1 : 0);
+      if (score < best) { best = score; mask = choice; layout = rows; }
+    }
+    if (best === Infinity) {
+      layout = double;
+      mask = groups.reduce((bits, group, index) => bits | (group.open && group.list.childElementCount > 1 ? 1 << index : 0), 0);
+    }
+  }
+  groups.forEach((group, index) => {
+    group.section.toggleAttribute('data-dense', Boolean(mask & (1 << index)));
+    group.height = layout[index].minimum;
+    group.want = layout[index].want;
+  });
+  const open = groups.filter(group => group.open);
+  let free = Math.max(0, available - groups.reduce((sum, group) => sum + group.height, 0));
+  // Satisfy visible rows in order: strikeouts, two strikes, then one strike.
+  for (const group of open) {
+    const extra = group === groups[0] ? Math.max(0, group.want - group.height)
+      : Math.min(free, Math.max(0, group.want - group.height));
+    group.height += extra;
+    free = Math.max(0, free - extra);
+  }
+  // Share spare paper evenly without taking space from a longer list.
+  if (open.length && free > 0) {
+    const target = (open.reduce((sum, group) => sum + group.height, 0) + free) / open.length;
+    const deficit = open.reduce((sum, group) => sum + Math.max(0, target - group.height), 0);
+    if (deficit) for (const group of open) group.height += free * Math.max(0, target - group.height) / deficit;
+  }
+  const rows = groups.map(group => group.open ? `${group.height.toFixed(2)}px` : 'max-content').join(' ');
+  if (tracker.style.getPropertyValue('--bb-strike-rows') !== rows) tracker.style.setProperty('--bb-strike-rows', rows);
+  tracker.toggleAttribute('data-long-sheet', groups.reduce((sum, group) => sum + group.height, 0) > available + 2);
+  for (const group of groups) if (group.open && group.paper.scrollTop !== group.scroll) group.paper.scrollTop = group.scroll;
+}
+
+function toggleBaseballStrikeGroup(button, open) {
+  button.setAttribute('aria-expanded', String(open));
+  document.getElementById(button.getAttribute('aria-controls')).hidden = !open;
+}
+
+function setupBaseballStrikeTracker(tracker) {
+  tracker.dataset.ready = 'true';
+  tracker.addEventListener('click', event => {
+    const button = event.target.closest('.bb-strike-toggle');
+    if (!button) return;
+    toggleBaseballStrikeGroup(button, button.getAttribute('aria-expanded') !== 'true');
+    sizeBaseballStrikeTracker(tracker);
+  });
+  const observer = new ResizeObserver(() => sizeBaseballStrikeTracker(tracker));
+  observer.observe(tracker);
+  for (const element of tracker.querySelectorAll('h3, .bb-strike-list')) observer.observe(element);
+}
+
+function renderBaseballStrikeTracker(strikes) {
+  const tracker = document.getElementById('bb-strike-tracker');
+  if (!tracker) return;
+  if (!tracker.dataset.ready) setupBaseballStrikeTracker(tracker);
+  const id = game?.game_id || '';
+  const sameGame = tracker.dataset.game === id;
+  tracker.dataset.game = id;
+  const levels = new Map([[3, new Map()], [2, new Map()], [1, new Map()]]);
+  for (const row of strikes || []) {
+    const teams = levels.get(Math.min(3, Number(row.count)));
+    const year = Number(row.season);
+    if (!teams || !Number.isInteger(year)) continue;
+    const key = baseballTeamKey(row.team_id, row.team_name);
+    const team = teams.get(key) || {...mlbTeamMark(row.team_id, row.team_name), years: new Set()};
+    team.years.add(year);
+    teams.set(key, team);
+  }
+  for (const section of tracker.querySelectorAll('.bb-strike-group')) {
+    const teams = [...levels.get(Number(section.dataset.strike)).values()]
+      .sort((a, b) => a.label.localeCompare(b.label));
+    const list = section.querySelector('.bb-strike-list');
+    const paper = list.parentElement;
+    const count = teams.reduce((sum, team) => sum + team.years.size, 0);
+    section.querySelector('[data-strike-total]').textContent = count;
+    list.hidden = !count;
+    if (!sameGame) {
+      toggleBaseballStrikeGroup(section.querySelector('.bb-strike-toggle'), true);
+      paper.scrollTop = 0;
+    }
+    const rows = teams.map(team => `<li><span class="bb-strike-team">${team.logo}<b>${escapeHtml(team.label)}</b></span>
+      <span class="bb-strike-years" title="${[...team.years].sort((a, b) => a - b).join(', ')}">${baseballYearRuns(team.years, true).map((year, index, runs) =>
+        `<span class="bb-strike-year-run">${escapeHtml(year)}${index < runs.length - 1 ? ',' : ''}</span>`).join(' ')}</span></li>`).join('');
+    if (list.dataset.rows !== rows) {
+      const scroll = paper.scrollTop;
+      list.innerHTML = rows;
+      list.dataset.rows = rows;
+      paper.scrollTop = sameGame ? scroll : 0;
+    }
+    if (count && section.dataset.strike !== '3') paper.tabIndex = 0;
+    else paper.removeAttribute('tabindex');
+  }
+  sizeBaseballStrikeTracker(tracker);
 }
 
 function renderMoveFeedback(m, g) {
@@ -3617,6 +4154,9 @@ function renderMoveFeedback(m, g) {
       const winFinish = m.win_condition_completed
         ? `<br><span class="burn">${escapeHtml(m.win_condition_label)} Completed.</span>`
         : '';
+      if (usesBaseballCards()) {
+        return activatedNotice + baseballFeedbackLink(m, g, name) + ambig + winNote + powerupWinBlock + winFinish;
+      }
       return activatedNotice +
         `<span class="ok feedback-link-line">${lead} <span class="feedback-season-list">${linkPills}</span></span>` +
         (newOut ? `<br><span class="burn">${outTerm} This Move: ${escapeHtml(newOut)}</span>` : '') +
@@ -3629,13 +4169,16 @@ function renderMoveFeedback(m, g) {
     case 'already_used':
       return `<span class="bad">${name} Already Used in This Lineup.</span>`;
     case 'not_teammate': {
+      if (usesBaseballCards()) return baseballRejectedPlay(m, g, 'Not TeamMates');
       const prev = g.chain[g.chain.length - 1].name;
       return `<span class="bad">${name}${ambig} Was Never a TeamMate of ${escapeHtml(prev)}.</span>`;
     }
     case 'blocked_by_burned': {
+      if (usesBaseballCards()) return baseballRejectedPlay(m, g, 'Link Struck Out');
       const prev = g.chain[g.chain.length - 1].name;
-      const allShared = m.shared_seasons.map((s) => `${s.team_name} ${seasonText(s)}`).join(', ');
-      const out = m.burned_seasons.map((s) => `${s.team_name} ${seasonText(s)}`).join(', ');
+      const linkLabel = s => `${s.team_name} ${seasonText(s)}`;
+      const allShared = m.shared_seasons.map(linkLabel).join(', ');
+      const out = m.burned_seasons.map(linkLabel).join(', ');
       const verb = m.burned_seasons.length === 1 ? 'is' : 'are';
       return `<span class="bad">${name}${ambig} and ${escapeHtml(prev)} Were Linked on ${escapeHtml(allShared)},<br>` +
         `but ${escapeHtml(out)} ${verb === 'is' ? 'Is' : 'Are'} Already ${outTerm}. Pick Someone Else.</span>`;
@@ -3645,6 +4188,45 @@ function renderMoveFeedback(m, g) {
     default:
       return '';
   }
+}
+
+function baseballFeedbackSeasons(rows) {
+  const links = new Map();
+  for (const {team_name, team_id, season} of rows || []) {
+    const team = baseballDisplayTeam(team_name, team_id);
+    if (!team || !Number.isInteger(Number(season)) || !season) continue;
+    if (!links.has(team)) links.set(team, new Set());
+    links.get(team).add(Number(season));
+  }
+  return [...links].map(([team, years]) => [team, baseballYearRuns(years)]);
+}
+
+function baseballRejectedPlay(move, state, heading) {
+  const previous = state.chain?.at(-1)?.name;
+  const players = [move.display_name, previous].filter(Boolean).map(escapeHtml).join(' &amp; ');
+  const blocked = move.outcome === 'blocked_by_burned' ? baseballFeedbackSeasons(move.burned_seasons) : [];
+  const notes = blocked.map(([team, years]) => `<li><mark>${escapeHtml(team)} ${escapeHtml(years.join(', '))}</mark></li>`).join('');
+  const ambiguous = move.ambiguous_count > 1 ? `<small>Matched 1 of ${Number(move.ambiguous_count)} players.</small>` : '';
+  return `<div class="bb-feedback-rejected"><strong>${heading}</strong><span>${players}</span>${notes ? `<ul>${notes}</ul>` : ''}${ambiguous}<span class="bb-feedback-retry">Pick a Different TeamMate.</span></div>`;
+}
+
+function baseballFeedbackLink(move, state, fallbackName) {
+  const [current, previous] = (state.chain || []).slice(-2).reverse();
+  if (!current || !previous) return `<span class="ok">${fallbackName}</span>`;
+  return baseballReplay([current, previous], move);
+}
+
+function baseballReplay(pair, move) {
+  const players = pair.map(player => {
+    const initials = player.name.split(/\s+/).slice(0, 2).map(part => part[0]).join('');
+    const photo = player.headshot_url ? `<img alt="" ${gameHeadshotAttributes(player.headshot_url, escapeHtml)} width="36" height="36">` : '';
+    return `<div class="bb-feedback-player"><span class="bb-feedback-photo" aria-hidden="true">${escapeHtml(initials)}${photo}</span><b>${escapeHtml(player.name)}</b></div>`;
+  }).join('');
+  const notes = move.move_via_powerup
+    ? (move.shared_franchises || []).map(({name, franchise_id}) => `${escapeHtml(baseballDisplayTeam(name, franchise_id))} &middot; ${escapeHtml(move.powerup_qualification || 'Powerup Link')}`)
+    : baseballFeedbackSeasons(move.shared_seasons).map(([team, years]) => `<span class="bb-replay-team">${escapeHtml(team)} TeamMates</span><span class="bb-replay-years">${years.map(year => `<span>${escapeHtml(year)}</span>`).join(', ')}</span>`);
+  return `<div class="bb-feedback-score"><div class="bb-feedback-pair">${players}</div>${notes.length
+    ? `<ul>${notes.map(note => `<li>${note}</li>`).join('')}</ul>` : ''}</div>`;
 }
 
 function feedbackMoveKey(m, g) {
@@ -3693,11 +4275,16 @@ async function frSubmit(e) {
     return;
   }
   closeTeamAutocomplete({ keepValue: true });
-  frGame = await api(filmReviewPath('guess'), {
+  const next = await api(filmReviewPath('guess'), {
     game_id: frGame.game_id,
     team,
     year,
   });
+  if (next.error) {
+    els.frFeedback.innerHTML = `<span class="bad">${escapeHtml(next.error)}</span>`;
+    return;
+  }
+  frGame = next;
   preloadFilmReviewHeadshots(frGame);
   els.frTeamInput.value = '';
   clearFrSeasonInputs();
@@ -3737,20 +4324,28 @@ function renderFrGame(initialRender) {
     els.frPairNames.innerHTML = '';
   }
 
-  els.frFeedback.innerHTML = renderFrFeedback(frGame.last_guess);
+  const baseball = usesBaseballCards();
+  els.frFeedback.innerHTML = baseball && frGame.last_guess?.outcome === 'hit' ? '' : renderFrFeedback(frGame.last_guess);
   renderFrLineupBoard();
 
   const stackCards = frGame.finished ? frGame.revealed_cards.slice() : frGame.revealed_cards.slice().reverse();
   const solvedLinks = frGame.solved_links || [];
   els.frCardStack.innerHTML = '';
-  stackCards.forEach((player, i) => {
-    const isSeed = frGame.finished ? i === 0 : i === stackCards.length - 1;
-    const playerCard = makePlayerCard(player, isSeed, { showTeams: false });
+  els.frCardStack.classList.toggle('bb-film-cards', baseball);
+  const pairIndex = Math.min(frGame.pair_index, frGame.revealed_cards.length - 2);
+  const activeCards = baseball ? frGame.revealed_cards.slice(Math.max(0, pairIndex), pairIndex + 2) : stackCards;
+  renderBaseballFilmReplay(frGame.revealed_cards, solvedLinks, frGame.pair_index - 1);
+  activeCards.forEach((player, i) => {
+    const isSeed = baseball ? pairIndex === 0 && i === 0
+      : frGame.finished ? i === 0 : i === stackCards.length - 1;
+    const solved = baseball && frGame.finished && i === 1 ? solvedLinks[pairIndex] : null;
+    const play = solved ? {links: Array.isArray(solved) ? solved : [solved], previous: activeCards[i - 1]} : null;
+    const playerCard = makePlayerCard(player, isSeed, {showTeams: baseball && frGame.finished, play});
     if (!frGame.finished && !initialRender && i === 0 && stackCards.length > 2) {
       playerCard.classList.add('slide-in');
     }
     els.frCardStack.appendChild(playerCard);
-    if (i < stackCards.length - 1) {
+    if (!baseball && i < activeCards.length - 1) {
       const solvedIndex = frGame.finished ? i : solvedLinks.length - 1 - i;
       const solved = solvedLinks[solvedIndex];
       if (solved) {
@@ -3769,6 +4364,15 @@ function renderFrGame(initialRender) {
 
   els.frTeamInput.disabled = frGame.finished;
   configureFrSeasonInputs();
+}
+
+function renderBaseballFilmReplay(cards, links, index) {
+  if (!els.bbFilmReplay) return;
+  const link = links[index];
+  const pair = index >= 0 ? cards.slice(index, index + 2) : [];
+  const seasons = (Array.isArray(link) ? link : [link]).filter(Boolean);
+  els.bbFilmReplay.hidden = pair.length !== 2 || !seasons.length;
+  els.bbFilmReplayLink.innerHTML = els.bbFilmReplay.hidden ? '' : baseballReplay(pair, {shared_seasons: seasons});
 }
 
 function renderFrFeedback(g) {
@@ -4044,6 +4648,7 @@ function sharedRulesHtml() {
 }
 
 async function loadFrArchive() {
+  if (OFFLINE_PREVIEW) return;
   const guestId = profile?.guest_id || storedGuestId();
   if (!guestId) return;
   const res = await api(filmReviewPath('archive'), { guest_id: guestId });
@@ -4118,6 +4723,7 @@ async function loadFrArchive() {
 }
 
 function frTeamPlaceholder() {
+  if (els.bbFilmReplay && usesConsolidatedFrAnswerInput()) return 'e.g., Cubs 2016';
   if (usesConsolidatedFrAnswerInput()) {
     return ({
       baseball: 'Team + Year (e.g., Chicago Cubs 2016)',

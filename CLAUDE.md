@@ -9,13 +9,107 @@ This is the recommended starting context for a new TeamMateTag chat. Read this
 section first, then use the detailed dated log below only when a specific older
 decision needs context.
 
+### Active offline preview
+
+- The active redesign is checkpointed on the shared `offline-ui` branch.
+  Follow `OFFLINE-LAPTOP.md` when moving between computers. Run the offline
+  launcher on either computer, keep production on `main`, and push verified
+  offline changes to the shared branch. Only the desktop has the raw archives
+  and daily publishing task; the laptop receives a compact playtest snapshot.
+
+- The baseball trading-card design is being playtested locally at
+  `http://127.0.0.1:5063/baseball?mode=bp`. The deck takes the place of the
+  lineup rail. Card sections have black
+  borders and the portrait area expands for more than six honors.
+  Only the top card is shown until Expand Deck is opened. Baseball teammate
+  years occupy the first tiles of a flexible Teams row, with each linked club
+  marked with a highlighter swash over the club, seasons, and teammate name.
+  The outer rim and outlined nameplate reflect the
+  highest strike on that turn. Desktop play uses 120% scale, with the live strike tracker on the left
+  and the turn/game-over controls on the right. The top card uses most of the
+  desktop height with the full-card-width green Expand Deck control and white
+  lettering fixed below it. Collapse Deck is translucent while covering older cards.
+  The leadoff
+  card reserves the same deck space. The strike tracker and game controls
+  use scorecard styling with a pitch clock beside the prompt. The desktop
+  strike ledger starts with full-width entries and compacts to two when needed.
+  Its collapsible sections share space,
+  prioritizing a fully visible Strikeouts list. Stat rows tighten as the
+  team list wraps.
+  Team-seasons sit below the portrait on the same team-color field. Tiles
+  use balanced rows, with linked clubs first. The Career Record divider
+  matches the outer rim's color and thickness, between two black section borders.
+  Season Record
+  ends with bWAR and uses batter SO or pitcher SHO if fWAR is missing.
+  Refresh the compact local fWAR highs with
+  `python scripts/fetch_baseball_fwar.py 2026 --season-bests`. The lineup-card
+  search panel uses an unlabeled segmented clock with hundredths. Search and
+  game over look like framed coaching boards, with a printed diamond on the
+  empty replay. Strike headings use larger Feltful lettering in dark red,
+  burnt orange, and golden amber to match their brighter borders. The
+  font notice is bundled; player-card typography is separate.
+  Open strike sections and search headings share a light-blue dashed rule. Rejected
+  baseball plays show a short scorecard note with grouped seasons highlighted
+  in strikeout red. Final and retry notes have brush underlines.
+  The board and strike text use a heavier stroke. Player autocomplete is
+  stacked name above years, with all results visible without an inner scrollbar.
+  Cleveland uses the Guardians name and mark in
+  the preview, including historical stints; teammate data is unchanged.
+  Mobile stays
+  stacked. Division Rivalry and Playoffs share the Manager Mode whiteboard,
+  strike ledger, deck, and whiteboard queues. In baseball Playoffs the
+  powerup and win-condition boards collapse independently below search.
+  The online clock enables guesses on the first poll reporting the end of
+  the opening countdown, even when the turn did not change. Baseball Film
+  Review shows the active pair on the left and the archive, diamond, and
+  entry board on the right. The latest solved pair and its team-season are
+  shown below the cards, without exposing the current answer on the cards.
+  The top card keeps its dimensions when toggling the deck, and older
+  cards share its desktop typography and artwork sizing.
+  Keep these UI changes offline until the owner approves a live rollout.
+- The 2026 MLB offline catch-up matches all 2,429 completed regular-season
+  games. Local card honors use the official MLB award cache under
+  `raw/baseball_card_sources/`. The nightly MLB builder now requires the
+  career identity catalog and verifies complete game coverage before publish.
+  The live database check found no duplicate searchable MLBAM IDs; obsolete
+  player rows are still present, and the new award data has not been published.
+- MLB imports keep the historical franchise key separate from the team code.
+  The card groups seasons by the displayed club, so old franchise-ID drift
+  cannot split one continuous Cubs stint into separate rows.
+
+### Daily sports sync
+
+- `scripts/run_daily_sports_sync.ps1 -Install` registers the Windows task
+  **TeamMateTag Daily Sports Sync**, at 04:15 Central or one minute after the
+  current Windows account signs in. It can catch up after sleep/missed time.
+  The account must be signed in and the PC must have network access.
+- `python scripts/sync_sports_daily.py` collects and builds offline only;
+  `--publish` stages and pushes verified compact snapshots. It reads the
+  existing `TEAMMATETAG_TARGET_DATABASE_URL` without putting it on the command
+  line. The task writes under `raw/daily_sync/`; none of that is committed.
+- It checks through yesterday (Central time), catches gaps since the previous
+  run, rescans recent dates and audits the full season weekly. The preview
+  retains past seasons when a new one starts. Unchanged snapshots are skipped.
+  Live publishing is sequential, with a 20-minute
+  quiet period after each attempted sport; a shared transaction lock and the
+  350 MiB database guard also apply to manual recovery workflows. Windows
+  retries failures up to twice. NFL waits for two-sided snap coverage for
+  each completed contest rather than replacing a week from partial data.
+- Local playtest reads a versioned, verified SQLite snapshot selected by a
+  small manifest, so existing Windows database handles do not block updates.
+  Awards are collected independently of game nights and contain honor facts,
+  not exhibition teams or appearances. Ambiguous identities are skipped and
+  logged rather than guessed.
+- GitHub sport update workflows remain manual recovery only; their old cron
+  triggers are removed so the jobs do not race the persistent host.
+
 ### Current production state
 
 - Production is `https://teammatetag.com`; Vercel deployment alias is
   `https://teammatetag.vercel.app`.
 - Repo is `https://github.com/laudedlem/TeamMateTag`; local folder is
-  `C:\Users\laude\Desktop\base2nerdle`; active branch is `main`.
-- Current display version is `0.6.43`. A normal Playoffs teammate play still
+  `C:\Users\laude\Desktop\base2nerdle`; production branch is `main`.
+- Data-only deployment version is `0.6.45`. A normal Playoffs teammate play still
   uses its real team-season strikes after activating a Powerup. A qualified
   non-teammate sharing a franchise is an escape: no strike or Win Condition
   progress, and the chain shows the franchises and qualification. NBA/NHL and NFL refresh
@@ -47,13 +141,10 @@ decision needs context.
 - Data API is intentionally disabled because the Flask app uses direct pooled
   Postgres connections. `db/postgrest_disabled_data_api_workaround.sql` gives
   PostgREST an empty schema to stop its disabled-API placeholder-schema error.
-- Vercel and GitHub Actions use the replacement project. Live publishers run
-  once daily and are staggered in UTC: MLB 10:15, NHL 11:27, NBA 12:37,
-  and NFL 13:47. NFL waits for nflverse to publish snap counts. Raw game
-  inputs, including the NFL counting-stat CSV, stay in the build workspace's
-  ignored `raw/` folder. Supabase receives season rollups and packed proofs.
-  After a scheduler change, verify a successful `schedule` run; a successful
-  manual dispatch does not prove the timer fired.
+- Vercel and the compact publisher use the replacement project. Raw game
+  inputs, including NFL snap counts and counting stats, stay in ignored
+  `raw/`. Supabase receives season rollups and packed proofs. Check the first
+  scheduled Windows run separately from manual catch-up and rollback tests.
 
 ### Product shape
 

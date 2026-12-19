@@ -70,6 +70,7 @@ from engine import (  # noqa: E402
 from film_review_generator import generate as generate_local_film_review  # noqa: E402
 sys.path.insert(0, str(ROOT / "scripts"))
 from name_normalize import normalize, sport_search_key  # noqa: E402
+from mlb_team_ids import canonical_team_id  # noqa: E402
 
 DATABASE_URL = os.environ.get("DATABASE_URL")
 SUPABASE_URL = os.environ.get("SUPABASE_URL")
@@ -91,8 +92,9 @@ CROSS_SPORTS_ONLINE = bool(DATABASE_URL) and not LOCAL_SPORTS_ENABLED
 # Playoffs persistence adapters are ported. It prevents a partial deployment
 # from exposing the two baseball-only multiplayer endpoints on another sport.
 CROSS_SPORTS_FULLY_ONLINE = CROSS_SPORTS_ONLINE
-LOCAL_SPORT_DATA = ROOT / "db" / "teammatetag_local.sqlite"
+LOCAL_SPORT_DATA = ROOT / "raw" / "runtime_compact" / "teammatetag_runtime_minimal.sqlite"
 LOCAL_SPORT_SEEDS = {
+    "baseball": DEFAULT_SEED,
     "football": "nfl:00-0024272",  # Devin Hester
     "basketball": "nba:201565",     # Derrick Rose
     "hockey": "nhl:8474141",        # Patrick Kane
@@ -516,6 +518,11 @@ app = Flask(
 )
 
 
+@app.context_processor
+def offline_preview_context():
+    return {"offline_preview": LOCAL_SPORTS_ENABLED}
+
+
 @app.errorhandler(Exception)
 def api_exception_response(error):
     if request.path.startswith("/api/"):
@@ -650,8 +657,12 @@ def fr_display_team_name(team_id: str, season: int) -> str:
 
 def fr_team_aliases(team_id: str, season: int) -> list[str]:
     ensure_static_caches()
-    raw_name = (TEAM_NAME.get((team_id, season), team_id) or "").lower()
-    franchise_id = TEAM_FRANCHISE.get((team_id, season))
+    return _baseball_franchise_aliases(
+        TEAM_FRANCHISE.get((team_id, season)), TEAM_NAME.get((team_id, season), team_id)
+    )
+
+
+def _baseball_franchise_aliases(franchise_id: str | None, name: str) -> list[str]:
     if franchise_id == "ANA":
         return ["angels", "anaheim angels", "los angeles angels",
                 "los angeles angels of anaheim", "california angels"]
@@ -664,7 +675,7 @@ def fr_team_aliases(team_id: str, season: int) -> list[str]:
                 "montreal expos", "washington nationals"]
     if franchise_id == "CLE":
         return ["guardians", "indians", "cleveland guardians", "cleveland indians"]
-    return [raw_name]
+    return [(name or "").lower()]
 
 
 def _film_team_aliases(sport: str, team_id: str, name: str, season: int) -> set[str]:
@@ -2020,13 +2031,14 @@ def _playoff_condition_progress_state(blob: dict, viewer_guest_id: str | None) -
 
 
 def _playoff_trait_row(conn, player_id: str):
+    placeholder = "?" if isinstance(conn, sqlite3.Connection) else "%s"
     row = conn.execute(
-        """SELECT birth_country, is_japanese, is_cuban, is_canadian, mvp_count,
+        f"""SELECT birth_country, is_japanese, is_cuban, is_canadian, mvp_count,
                   roty_count, gold_glove_count, triple_crown_count, career_hr,
                   world_series_rings, team_count, franchise_count, season_count,
                   hound_dog_eligible, journeyman_eligible
              FROM player_playoff_traits
-            WHERE player_id = %s""",
+            WHERE player_id = {placeholder}""",
         (player_id,),
     ).fetchone()
     if not row:
@@ -2149,9 +2161,10 @@ def _playoff_shared_franchises(conn, sport: str, current_id: str, candidate_id: 
 
 def _playoff_has_baseball_qualification(conn, candidate_id: str, powerup_key: str) -> bool:
     # Achievement and shared franchise are independent requirements.
+    placeholder = "?" if isinstance(conn, sqlite3.Connection) else "%s"
     return conn.execute(
-        """SELECT 1 FROM player_powerup_qualifications
-            WHERE player_id=%s AND powerup_key=%s AND season >= 2000 LIMIT 1""",
+        f"""SELECT 1 FROM player_powerup_qualifications
+            WHERE player_id={placeholder} AND powerup_key={placeholder} AND season >= 2000 LIMIT 1""",
         (candidate_id, powerup_key),
     ).fetchone() is not None
 
@@ -2186,9 +2199,10 @@ def _apply_playoff_powerup_move(conn, state: GameState, blob: dict, pick: MoveRe
         "powerup_label": powerup["label"],
     }
     qualification = powerup["qualification"]
+    engine_conn = conn if isinstance(conn, sqlite3.Connection) else PgEngineConn(conn)
     if not _playoff_has_baseball_qualification(conn, pid, powerup_key):
         return {**payload, "outcome": "powerup_not_eligible", "reason": f"Required: {qualification}."}
-    franchises = _playoff_shared_franchises(PgEngineConn(conn), "baseball", state.current_player_id, pid)
+    franchises = _playoff_shared_franchises(engine_conn, "baseball", state.current_player_id, pid)
     if not franchises:
         return {**payload, "outcome": "powerup_not_eligible",
                 "reason": f"{display_name} has not played for a franchise shared with {state.current_player_name}."}
@@ -3999,16 +4013,57 @@ def bp_leaderboard():
 # ----- Local cross-sport Batting Practice -----
 
 def _local_sport_conn() -> sqlite3.Connection:
-    if not LOCAL_SPORTS_ENABLED or not LOCAL_SPORT_DATA.exists():
+    path = LOCAL_SPORT_DATA
+    pointer = path.with_suffix(".active.json")
+    if LOCAL_SPORTS_ENABLED and pointer.exists():
+        filename = json.loads(pointer.read_text(encoding="utf-8"))
+        if re.fullmatch(r"teammatetag_runtime_minimal-\d+\.sqlite", filename):
+            path = path.with_name(filename)
+    if not LOCAL_SPORTS_ENABLED or not path.exists():
         raise RuntimeError("Local sport playtesting is not enabled.")
-    return sqlite3.connect(LOCAL_SPORT_DATA)
+    conn = sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True)
+    conn.create_function("preview_search_key", 1, sport_search_key, deterministic=True)
+    conn.executescript("""
+        CREATE TEMP VIEW sport_players AS
+            SELECT p.scope AS sport_id, p.player_id, p.external_id, p.display_name,
+                   p.first_name, p.last_name, p.primary_pos,
+                   COALESCE(p.debut_year, (SELECT MIN(a.season) FROM runtime_player_team_seasons a
+                       WHERE a.scope=p.scope AND a.player_id=p.player_id)) AS debut_year,
+                   COALESCE(p.final_year, (SELECT MAX(a.season) FROM runtime_player_team_seasons a
+                       WHERE a.scope=p.scope AND a.player_id=p.player_id)) AS final_year
+              FROM runtime_players p;
+        CREATE TEMP VIEW sport_players_searchable AS
+            SELECT scope AS sport_id, player_id, display_name,
+                   primary_pos || ', ' || debut_year || '-' || final_year AS disambiguation,
+                   preview_search_key(search_key) AS search_key, preview_search_key(last_key) AS last_key,
+                   career_games, teammate_count FROM runtime_players;
+        CREATE TEMP VIEW sport_player_aliases AS
+            SELECT NULL AS sport_id, NULL AS player_id, NULL AS alias_key WHERE 0;
+        CREATE TEMP VIEW sport_appearances AS SELECT scope AS sport_id, * FROM runtime_player_team_seasons;
+        CREATE TEMP VIEW sport_teams AS SELECT scope AS sport_id, * FROM runtime_teams;
+        CREATE TEMP VIEW sport_franchises AS
+            SELECT scope AS sport_id, franchise_id, MAX(name) AS name
+              FROM runtime_teams GROUP BY scope, franchise_id;
+        CREATE TEMP VIEW sport_player_positions AS SELECT scope AS sport_id, * FROM runtime_positions;
+        CREATE TEMP VIEW sport_teammate_stint_coverage AS SELECT scope AS sport_id, * FROM runtime_coverage;
+        CREATE TEMP VIEW sport_player_traits AS SELECT scope AS sport_id, * FROM runtime_player_traits;
+        CREATE TEMP VIEW sport_player_season_traits AS
+            SELECT scope AS sport_id, player_id, 0 AS season, peak_points AS points, peak_goals AS goals,
+                   peak_assists AS assists, peak_touchdowns AS touchdowns, peak_passing_touchdowns AS passing_touchdowns,
+                   peak_rushing_touchdowns AS rushing_touchdowns, peak_receiving_touchdowns AS receiving_touchdowns,
+                   peak_sacks AS sacks, peak_interceptions AS interceptions FROM runtime_player_season_peaks;
+        CREATE TEMP VIEW appearances AS SELECT * FROM runtime_player_team_seasons WHERE scope='baseball';
+        CREATE TEMP VIEW teams AS SELECT * FROM runtime_teams WHERE scope='baseball';
+        CREATE TEMP VIEW franchises AS SELECT * FROM sport_franchises WHERE sport_id='baseball';
+    """)
+    return conn
 
 
 def _local_sport_cards(conn: sqlite3.Connection, sport: str, player_ids: list[str]) -> dict[str, dict]:
     out = {}
     for player_id in player_ids:
         row = conn.execute(
-            "SELECT external_id, debut_year, final_year, first_name, last_name, primary_pos FROM sport_players WHERE sport_id = ? AND player_id = ?",
+            "SELECT external_id, debut_year, final_year, first_name, last_name, primary_pos, display_name FROM sport_players WHERE sport_id = ? AND player_id = ?",
             (sport, player_id),
         ).fetchone()
         appearances = conn.execute(
@@ -4037,6 +4092,12 @@ def _local_sport_cards(conn: sqlite3.Connection, sport: str, player_ids: list[st
         for team_id, franchise_id, team, season, games_total in appearances:
             if sport == "hockey":
                 team = NHL_TEAM_NAMES.get(team, team)
+            elif sport == "baseball":
+                # The displayed club, not a source franchise ID, owns a card row.
+                team_id = canonical_team_id(team_id)
+                franchise_id = team_id
+                if team_id == "LAA" and team == "Los Angeles Angels of Anaheim":
+                    team = "Los Angeles Angels"
             key = (team_id, team, season)
             if key in seen_team_seasons:
                 continue
@@ -4078,6 +4139,7 @@ def _local_sport_cards(conn: sqlite3.Connection, sport: str, player_ids: list[st
                 "team_id": team_id,
                 "color_team_id": franchise_id or team_id,
                 "team_name": team,
+                "years": years,
                 "label": label,
                 "start": ranges[0][0],
                 "end": ranges[-1][1],
@@ -4085,23 +4147,25 @@ def _local_sport_cards(conn: sqlite3.Connection, sport: str, player_ids: list[st
                 "games": games_by_team.get((team_id, franchise_id, team), 0),
             })
         external_id = row[0] if row else None
-        image_row = conn.execute("SELECT local_path FROM local_player_images WHERE sport_id = ? AND player_id = ?", (sport, player_id)).fetchone() if conn.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='local_player_images'").fetchone() else None
-        if sport == "basketball" and external_id:
-            headshot = f"https://cdn.nba.com/headshots/nba/latest/1040x760/{external_id}.png"
-        elif sport == "hockey" and external_id:
-            headshot = f"https://assets.nhle.com/mugs/nhl/latest/{external_id}.png"
-        elif sport == "football" and image_row:
-            headshot = f"/api/local/headshot/{sport}/{player_id}"
-        else:
-            headshot = None
-        if image_row and sport != "football":
-            headshot = f"/api/local/headshot/{sport}/{player_id}"
+        headshot = _file_storage_headshot_urls(sport, [player_id]).get(player_id)
+        position = row[5] if row else None
+        details = None
+        if sport == "baseball":
+            from web.baseball_card_data import baseball_card_details
+
+            positions = conn.execute(
+                """SELECT position FROM runtime_positions WHERE scope='baseball' AND player_id=?
+                    ORDER BY games DESC, position LIMIT 1""", (player_id,),
+            ).fetchone()
+            position = positions[0] if positions else position
+            details = baseball_card_details(conn, player_id, position, external_id)
         out[player_id] = {
-            "mlbam_id": None, "headshot_url": headshot,
+            "mlbam_id": external_id if sport == "baseball" else None, "headshot_url": headshot,
             "debut_year": max(row[1] or 2000, 2000) if row else None, "final_year": row[2] if row else None,
             "name_first": row[3] if row else None, "name_last": row[4] if row else None,
-            "display_name": _sport_display_name(sport, player_id, row[3] if row else None, row[4] if row else None),
-            "primary_pos": ({"R": "RW", "L": "LW", "D": "D"}.get(row[5], row[5]) if row else None), "teams": teams,
+            "display_name": _sport_display_name(sport, player_id, fallback=row[6] if row else None),
+            "primary_pos": {"R": "RW", "L": "LW"}.get(position, position), "teams": teams,
+            "baseball_card": details,
             "team_stints": team_stints,
         }
     return out
@@ -4610,6 +4674,7 @@ def _local_fr_card(sport: str, player_id: str, card: dict) -> dict:
         "primary_pos": card.get("primary_pos"),
         "teams": [],
         "team_stints": card.get("team_stints", []),
+        "baseball_card": card.get("baseball_card"),
     }
 
 
@@ -4650,60 +4715,34 @@ def _local_fr_state(game_id: str, game: dict) -> dict:
 
 
 def _local_fr_shared(conn: sqlite3.Connection, sport: str, first: str, second: str) -> list[list]:
-    rows = conn.execute("""
-        SELECT a.team_id, a.season FROM sport_appearances a
-        JOIN sport_appearances b
-          ON b.sport_id=a.sport_id AND b.team_id=a.team_id AND b.season=a.season
-        WHERE a.sport_id=? AND a.player_id=? AND b.player_id=?
-          AND NOT (
-              a.sport_id='football' AND a.season>=2025
-              AND EXISTS (
-                  SELECT 1 FROM sport_players pa
-                   WHERE pa.sport_id=a.sport_id AND pa.player_id=a.player_id
-                     AND pa.debut_year <= a.season - 4
-              )
-              AND NOT EXISTS (
-                  SELECT 1 FROM sport_appearances prior_a
-                   WHERE prior_a.sport_id=a.sport_id AND prior_a.player_id=a.player_id
-                     AND prior_a.season BETWEEN a.season - 2 AND a.season - 1
-              )
-          )
-          AND NOT (
-              b.sport_id='football' AND b.season>=2025
-              AND EXISTS (
-                  SELECT 1 FROM sport_players pb
-                   WHERE pb.sport_id=b.sport_id AND pb.player_id=b.player_id
-                     AND pb.debut_year <= b.season - 4
-              )
-              AND NOT EXISTS (
-                  SELECT 1 FROM sport_appearances prior_b
-                   WHERE prior_b.sport_id=b.sport_id AND prior_b.player_id=b.player_id
-                     AND prior_b.season BETWEEN b.season - 2 AND b.season - 1
-              )
-          )
-        ORDER BY a.season, a.team_id
-    """, (sport, first, second)).fetchall()
-    out = [
-        [team_id, season, _canonical_sport_team_name(sport, team_id, _local_team_name(sport, team_id, season, conn)),
+    if sport == "baseball":
+        links = []
+        for team, season in get_shared_seasons(conn, first, second, sport=sport):
+            row = conn.execute(
+                "SELECT name, franchise_id FROM sport_teams WHERE sport_id=? AND team_id=? AND season=?",
+                (sport, team, season),
+            ).fetchone()
+            name, franchise_id = row if row else (team, team.split(":")[-1])
+            label = FR_CANONICAL_FRANCHISE_NAMES.get(franchise_id, name)
+            aliases = _baseball_franchise_aliases(franchise_id, name)
+            links.append([team, season, label, str(season), aliases])
+        return links
+    return [
+        [team, season, _canonical_sport_team_name(sport, team, _local_team_name(sport, team, season, conn)),
          _sport_season_label(sport, season)]
-        for team_id, season in rows
+        for team, season in get_shared_seasons(conn, first, second, sport=sport)
     ]
-    seen = set()
-    deduped = []
-    for row in out:
-        key = (normalize(row[2]), row[3])
-        if key in seen:
-            continue
-        seen.add(key)
-        deduped.append(row)
-    return deduped
 
 
 def _classify_local_fr_guess(team_text: str, year_text: str, shared: list[list], sport: str = "") -> tuple[str, list]:
     query = normalize(team_text)
     team_matches, year_match = [], False
     for team_id, season, team_name, *_rest in shared:
-        aliases = _film_team_aliases(sport, team_id, team_name, season)
+        if sport == "baseball":
+            extra = _rest[1] if len(_rest) > 1 else ()
+            aliases = {normalize(name) for name in (team_name, team_id.split(":")[-1], *extra) if normalize(name)}
+        else:
+            aliases = _film_team_aliases(sport, team_id, team_name, season)
         team_hit = bool(query) and any(query == alias or query in alias or alias in query for alias in aliases)
         if team_hit:
             team_matches.append([team_id, season, team_name])
@@ -4936,6 +4975,56 @@ def _local_dr_expire(game: dict) -> None:
         game["last_move"] = {"outcome": "timeout"}
 
 
+def _local_preview_opponent() -> dict:
+    return {"name": "Practice Opponent", "guest_id": f"preview-bot-{uuid.uuid4()}"}
+
+
+def _local_preview_tick(game: dict) -> None:
+    _local_dr_expire(game)
+    if game["finished"] or not game.get("preview_bot"):
+        return
+    side = "p1" if game["turn_index"] == 0 else "p2"
+    if game[f"{side}_guest_id"] != game["preview_bot"]:
+        return
+    if (now_utc() - game["turn_started_at"]).total_seconds() < game["countdown_seconds"] + 1.5:
+        return
+    state, sport = game["state"], game["sport"]
+    with _local_sport_conn() as conn:
+        candidates = conn.execute(
+            """WITH current_key AS (
+                   SELECT player_key FROM compact_player_keys WHERE scope=? AND player_id=?
+               ), neighbors AS (
+                   SELECT player_b_key AS player_key FROM teammate_team_seasons, current_key
+                    WHERE scope=? AND player_a_key=current_key.player_key
+                   UNION
+                   SELECT player_a_key FROM teammate_team_seasons, current_key
+                    WHERE scope=? AND player_b_key=current_key.player_key
+               )
+               SELECT p.player_id FROM neighbors n JOIN compact_player_keys k USING (player_key)
+                 JOIN runtime_players p ON p.scope=k.scope AND p.player_id=k.player_id
+                ORDER BY p.career_games DESC""",
+            (sport, state.current_player_id, sport, sport),
+        ).fetchall()
+        for (player_id,) in candidates:
+            move = validate_and_apply_move(state, conn, player_id=player_id, sport=sport)
+            if move.outcome != MoveOutcome.VALID:
+                continue
+            game["last_move"] = {"outcome": "valid", "player_id": player_id,
+                "display_name": move.display_name, "shared_seasons": [
+                    {"team_id": team, "season": season} for team, season in move.shared_seasons
+                ], "burned_seasons": []}
+            if "chain_link_meta" in game:
+                game["chain_link_meta"].append(None)
+                _append_no_win_condition_hit(game, state)
+                game["active_turn_powerup"] = None
+                game["turn_powerup_used"] = False
+            game["turn_index"] = 1 - game["turn_index"]
+            game["turn_started_at"] = now_utc()
+            game["countdown_seconds"] = 0.0
+            game["turn_seconds"] = game.pop("next_turn_seconds_override", None) or APP_TURN_SECONDS
+            return
+
+
 def _local_dr_chain(state: GameState, sport: str) -> tuple[list[dict], list[dict]]:
     with _local_sport_conn() as conn:
         cards = _local_sport_cards(conn, sport, state.chain)
@@ -4969,7 +5058,7 @@ def _local_dr_chain(state: GameState, sport: str) -> tuple[list[dict], list[dict
 
 
 def _local_dr_state(game_id: str, game: dict, viewer_guest_id: str) -> dict:
-    _local_dr_expire(game)
+    _local_preview_tick(game)
     elapsed = (now_utc() - game["turn_started_at"]).total_seconds()
     countdown_left = max(0.0, game["countdown_seconds"] - elapsed) if not game["finished"] else 0.0
     remaining = max(0.0, game["turn_seconds"] - max(0.0, elapsed - game["countdown_seconds"])) \
@@ -5061,8 +5150,12 @@ def local_dr_queue(sport: str):
         opponent_index = next((index for index, row in enumerate(queue)
                                if row["guest_id"] != guest_id and row["guest_id"] != avoid_guest_id), None)
         if opponent_index is None:
-            queue.append({"guest_id": guest_id, "name": name, "avoid_guest_id": avoid_guest_id})
-            return jsonify({"status": "waiting", "guest_id": guest_id})
+            if not LOCAL_SPORTS_ENABLED:
+                return jsonify({"error": "offline preview unavailable"}), 404
+            opponent = _local_preview_opponent()
+            game_id, game = _local_dr_create_game(sport, opponent, {"guest_id": guest_id, "name": name})
+            game["preview_bot"] = opponent["guest_id"]
+            return jsonify({"status": "matched", "game": _local_dr_state(game_id, game, guest_id)})
         opponent = queue.pop(opponent_index)
         game_id, game = _local_dr_create_game(sport, opponent, {"guest_id": guest_id, "name": name})
         return jsonify({"status": "matched", "game": _local_dr_state(game_id, game, guest_id)})
@@ -5293,6 +5386,8 @@ def _local_po_traits(conn: sqlite3.Connection, sport: str, player_id: str) -> di
 
 
 def _local_po_condition_increment(conn: sqlite3.Connection, sport: str, key: str, player_id: str) -> int:
+    if sport == "baseball":
+        return _playoff_condition_increment(key, _playoff_trait_row(conn, player_id))
     condition = LOCAL_PLAYOFF_CONFIG[sport]["conditions"][key]
     traits = _local_po_traits(conn, sport, player_id)
     kind, threshold = condition["kind"], int(condition.get("threshold") or 0)
@@ -5311,8 +5406,14 @@ def _local_po_condition_increment(conn: sqlite3.Connection, sport: str, key: str
     return 0
 
 
+def _local_playoff_config(sport: str) -> dict:
+    if sport == "baseball":
+        return {"powerups": PLAYOFF_POWERUPS, "conditions": PLAYOFF_WIN_CONDITIONS}
+    return LOCAL_PLAYOFF_CONFIG[sport]
+
+
 def _local_po_powerup_state(game: dict, viewer_guest_id: str) -> dict:
-    config = (LOCAL_PLAYOFF_CONFIG.get(game.get("sport")) or {}).get("powerups") or {}
+    config = _local_playoff_config(game["sport"])["powerups"]
     def payload(side: str) -> list[dict]:
         used = set(game.get(f"{side}_powerup_used_keys") or [])
         return [{"key": key, "label": meta.get("label", key), "description": meta.get("description", ""),
@@ -5333,7 +5434,7 @@ def _local_po_powerup_state(game: dict, viewer_guest_id: str) -> dict:
 
 def _local_po_state(game_id: str, game: dict, viewer_guest_id: str) -> dict:
     sport = game["sport"]
-    _local_dr_expire(game)
+    _local_preview_tick(game)
     elapsed = (now_utc() - game["turn_started_at"]).total_seconds()
     countdown_left = max(0.0, game["countdown_seconds"] - elapsed) if not game["finished"] else 0.0
     remaining = max(0.0, game["turn_seconds"] - max(0.0, elapsed - game["countdown_seconds"])) if not game["finished"] else 0.0
@@ -5348,7 +5449,7 @@ def _local_po_state(game_id: str, game: dict, viewer_guest_id: str) -> dict:
         player["win_condition_value"] = int(values[index]) if index < len(values) else 0
     your_side = "p1" if viewer_guest_id == game["p1_guest_id"] else "p2"
     other_side = "p2" if your_side == "p1" else "p1"
-    conditions = LOCAL_PLAYOFF_CONFIG[sport]["conditions"]
+    conditions = _local_playoff_config(sport)["conditions"]
     def condition_payload(side: str) -> dict:
         key = game[f"{side}_win_condition_key"]
         condition = conditions[key]
@@ -5387,7 +5488,7 @@ def _local_po_create_game(sport: str, first: dict, second: dict, preferences: di
         p1, p2 = second, first
     else:
         p1, p2 = (first, second) if secrets.randbelow(2) == 0 else (second, first)
-    conditions = LOCAL_PLAYOFF_CONFIG[sport]["conditions"]
+    conditions = _local_playoff_config(sport)["conditions"]
     preferences = preferences or {}
     def selected(player: dict) -> tuple[str, str]:
         preference = preferences.get(player["guest_id"], "random")
@@ -5509,7 +5610,7 @@ def _local_po_powerup_move(conn: sqlite3.Connection, sport: str, state: GameStat
 def local_po_queue(sport: str):
     data = request.get_json(silent=True) or {}
     guest_id = (data.get("guest_id") or "").strip()
-    if sport not in LOCAL_PLAYOFF_CONFIG or not guest_id:
+    if sport not in LOCAL_SPORT_SEEDS or not guest_id:
         return jsonify({"error": "supported sport and guest_id required"}), 400
     name = (data.get("display_name") or "Player").strip()[:24] or "Player"
     avoid = (data.get("avoid_guest_id") or "").strip()
@@ -5521,7 +5622,13 @@ def local_po_queue(sport: str):
         opponent_index = next((i for i, row in enumerate(queue) if row["guest_id"] != guest_id and row["guest_id"] != avoid), None)
         own = {"guest_id": guest_id, "name": name, "preference": preference}
         if opponent_index is None:
-            queue.append(own); return jsonify({"status": "waiting", "guest_id": guest_id})
+            if not LOCAL_SPORTS_ENABLED:
+                return jsonify({"error": "offline preview unavailable"}), 404
+            opponent = _local_preview_opponent()
+            game_id, game = _local_po_create_game(sport, own, opponent, {guest_id: preference},
+                                                 first_guest_id=guest_id)
+            game["preview_bot"] = opponent["guest_id"]
+            return jsonify({"status": "matched", "game": _local_po_state(game_id, game, guest_id)})
         opponent = queue.pop(opponent_index)
         preferences = {guest_id: preference, opponent["guest_id"]: opponent.get("preference", "random")}
         game_id, game = _local_po_create_game(sport, opponent, own, preferences)
@@ -5531,7 +5638,7 @@ def local_po_queue(sport: str):
 @app.route("/api/local/<sport>/po/status", methods=["POST"])
 def local_po_status(sport: str):
     guest_id = ((request.get_json(silent=True) or {}).get("guest_id") or "").strip()
-    if sport not in LOCAL_PLAYOFF_CONFIG or not guest_id: return jsonify({"error": "supported sport and guest_id required"}), 400
+    if sport not in LOCAL_SPORT_SEEDS or not guest_id: return jsonify({"error": "supported sport and guest_id required"}), 400
     with LOCAL_PO_LOCK: return jsonify(_local_po_status(sport, guest_id))
 
 
@@ -5554,15 +5661,15 @@ def local_po_powerup(sport: str):
         if not _local_dr_authorized(game, guest_id): return jsonify({"error": "unauthorized"}), 403
         _local_dr_expire(game)
         side = "p1" if guest_id == game["p1_guest_id"] else "p2"
-        config = LOCAL_PLAYOFF_CONFIG[sport]["powerups"]
+        config = _local_playoff_config(sport)["powerups"]
         if not _playoff_powerups_unlocked(game["state"]):
             return jsonify({"error": "Powerups unlock after each player has played twice.", **_local_po_state(game_id, game, guest_id)}), 409
         if game["finished"] or game["turn_index"] != (0 if side == "p1" else 1) or game["turn_powerup_used"] or key not in config or key in game[f"{side}_powerup_used_keys"]:
             return jsonify({"error": "powerup is not available", **_local_po_state(game_id, game, guest_id)}), 409
         meta = config[key]; game[f"{side}_powerup_used_keys"].append(key); game["turn_powerup_used"] = True
-        if meta["kind"] == "time":
+        if meta["kind"] in {"time", "timer"} and key != "quick_pitch":
             game["turn_seconds"] += meta["bonus_seconds"]; game["last_move"] = {"outcome": "powerup_activated", "powerup_key": key, "powerup_label": meta["label"], "message": f"{meta['label']} activated. +15 seconds."}
-        elif meta["kind"] == "pressure":
+        elif meta["kind"] == "pressure" or key == "quick_pitch":
             game["next_turn_seconds_override"] = QUICK_PITCH_TURN_SECONDS; game["last_move"] = {"outcome": "powerup_activated", "powerup_key": key, "powerup_label": meta["label"], "message": f"{meta['label']} activated. Opponent gets 10 seconds next turn."}
         else:
             game["turn_seconds"] += meta["bonus_seconds"]; game["active_turn_powerup"] = key; game["last_move"] = {"outcome": "powerup_activated", "powerup_key": key, "powerup_label": meta["label"], "message": f"{meta['label']} activated. Adds 5 seconds and an expanded link this turn."}
@@ -5587,11 +5694,12 @@ def local_po_move(sport: str):
             if direct.outcome == MoveOutcome.VALID:
                 game["chain_link_meta"].append(None)
             elif direct.outcome == MoveOutcome.NOT_TEAMMATE:
-                power_move = _local_po_powerup_move(conn, sport, game["state"], game, direct)
+                power_move = (_apply_playoff_powerup_move(conn, game["state"], game, direct) if sport == "baseball"
+                              else _local_po_powerup_move(conn, sport, game["state"], game, direct))
                 if power_move: payload = power_move
             if payload["outcome"] == "valid":
                 key = game[f"{side}_win_condition_key"]
-                condition = LOCAL_PLAYOFF_CONFIG[sport]["conditions"][key]
+                condition = _local_playoff_config(sport)["conditions"][key]
                 if _playoff_win_conditions_unlocked(game["state"]) and not _powerup_move_blocks_win_condition(payload):
                     increment = _local_po_condition_increment(conn, sport, key, payload["player_id"])
                     game["chain_win_condition_hits"].append(increment > 0)

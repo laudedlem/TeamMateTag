@@ -5088,37 +5088,22 @@ body[data-mode-hub="film"] .film-preview-player small {
   }
 }
 
-/* 0.3.14 smoky multi-color field, applied to every page shell. */
-html,
+/* Shared field; the diagonal tile joins at both axes. */
+html {
+  background: #101316 url("tmt-chain.svg") repeat center top / 400px 208px;
+}
+
 body,
 body.dark,
 body[data-mode-hub],
 body[data-sport] {
-  background:
-    radial-gradient(ellipse at 18% 24%, rgba(242, 85, 85, 0.24), transparent 31%),
-    radial-gradient(ellipse at 82% 21%, rgba(255, 138, 61, 0.2), transparent 32%),
-    radial-gradient(ellipse at 53% 8%, rgba(255, 216, 79, 0.11), transparent 28%),
-    radial-gradient(ellipse at 22% 82%, rgba(80, 211, 107, 0.16), transparent 34%),
-    radial-gradient(ellipse at 78% 73%, rgba(103, 215, 255, 0.2), transparent 34%),
-    radial-gradient(ellipse at 50% 55%, rgba(192, 132, 252, 0.14), transparent 42%),
-    linear-gradient(180deg, #171b25 0%, #10151f 45%, #090d14 100%);
-  background-attachment: fixed;
+  background: transparent;
 }
 
-body::before,
-body.dark::before,
-body[data-mode-hub]::before,
-body[data-sport]::before {
-  content: "";
-  position: fixed;
-  inset: 0;
-  pointer-events: none;
-  z-index: -1;
-  background-image:
-    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='120' height='120' viewBox='0 0 120 120'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.72' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='120' height='120' filter='url(%23n)' opacity='.22'/%3E%3C/svg%3E");
-  background-size: 120px 120px;
-  mix-blend-mode: soft-light;
-  opacity: 0.54;
+@media (max-width: 600px) {
+  html {
+    background-size: 320px 166px;
+  }
 }
 
 .modal-content,

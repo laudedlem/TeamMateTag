@@ -1,4 +1,5 @@
 ﻿<!DOCTYPE html>
+{% set baseball_playfield = offline_preview and sport and sport.key == 'baseball' %}
 <html lang="en">
 <head>
   <meta charset="utf-8" />
@@ -8,8 +9,11 @@
   <link rel="preconnect" href="{{ supabase_url }}" crossorigin>
   {% endif %}
   <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}?v={{ app_version }}" />
+  {% if offline_preview and sport and sport.key == 'baseball' %}
+  <link rel="stylesheet" href="{{ url_for('static', filename='baseball-card.css') }}?v=card50" />
+  {% endif %}
 </head>
-<body class="dark" data-sport="{{ sport.key if sport else '' }}" data-cross-sports-online="{{ 'true' if cross_sports_online else 'false' }}" data-launch-mode="{{ launch.mode if launch else '' }}" data-launch-date="{{ launch.date if launch else '' }}" data-launch-archive="{{ launch.archive if launch else '' }}" data-launch-game-id="{{ launch.game_id if launch else '' }}" data-launch-source="{{ launch.source if launch else '' }}" data-launch-unit="{{ launch.unit if launch else '' }}" data-launch-screen="{{ launch.screen if launch else '' }}">
+<body class="dark" data-sport="{{ sport.key if sport else '' }}" data-offline-preview="{{ 'true' if offline_preview else 'false' }}" data-cross-sports-online="{{ 'true' if cross_sports_online else 'false' }}" data-launch-mode="{{ launch.mode if launch else '' }}" data-launch-date="{{ launch.date if launch else '' }}" data-launch-archive="{{ launch.archive if launch else '' }}" data-launch-game-id="{{ launch.game_id if launch else '' }}" data-launch-source="{{ launch.source if launch else '' }}" data-launch-unit="{{ launch.unit if launch else '' }}" data-launch-screen="{{ launch.screen if launch else '' }}">
   <header>
     <a class="title brand-link" href="/" aria-label="TeamMateTag home">
       <div class="brand-row">
@@ -312,7 +316,7 @@
 
   <!-- ===================== MP SETUP SCREEN =================== -->
   <section id="start-screen" class="screen" hidden>
-    <div class="start-card match-queue-card">
+    <div class="start-card match-queue-card{% if baseball_playfield %} bb-whiteboard bb-match-queue{% endif %}">
       <button class="back-btn" data-back="home">&larr; Home</button>
       <h2 id="match-mode-title">Division Rivalry</h2>
       <p class="queue-mode-copy">Choose a Matchup, then Take Turns building one Lineup. Win by Time or, in Playoffs, by Completing Your Win Condition.</p>
@@ -353,11 +357,13 @@
 
   <!-- ===================== GAME SCREEN ====================== -->
   <section id="game-screen" class="screen" hidden>
-    <div class="game-layout">
+    <div class="game-layout{% if baseball_playfield %} bb-playfield{% endif %}">
       <div class="game-main">
+        {% if baseball_playfield %}<div class="bb-game-controls">{% endif %}
         <!-- Game-over banner: shown inline when the game ends, instead of
              switching screens. The lineup below stays visible for review. -->
-        <div id="game-over-banner" class="game-over-banner" hidden>
+        <div id="game-over-banner" class="game-over-banner{% if baseball_playfield %} bb-whiteboard{% endif %}" hidden>
+          {% if baseball_playfield %}<div class="bb-result-label">Final</div>{% endif %}
           <h2 id="winner-text"></h2>
           <div id="game-over-summary" class="muted"></div>
           <p id="mp-rematch-status" class="muted small"></p>
@@ -371,7 +377,22 @@
         </div>
 
         <!-- Active turn / input -->
-        <div id="turn-card" class="turn-card">
+        <div id="turn-card" class="turn-card{% if baseball_playfield %} bb-whiteboard{% endif %}">
+          {% if baseball_playfield %}
+          <div class="bb-turn-top">
+            <div class="turn-prompt">
+              <span class="muted">Name a TeamMate of</span>
+              <span id="current-player-name"></span>
+            </div>
+            <div class="bb-pitch-clock">
+              <span id="timer" class="timer" role="img" aria-label="Pitch clock idle">--</span>
+            </div>
+          </div>
+          <div class="bb-turn-status">
+            <span id="turn-label" class="turn-label"></span>
+            <span id="friend-matchup-record" class="friend-matchup-record" hidden></span>
+          </div>
+          {% else %}
           <div class="turn-header">
             <span id="turn-label" class="turn-label"></span>
             <span id="friend-matchup-record" class="friend-matchup-record" hidden></span>
@@ -382,6 +403,7 @@
             <span class="muted">Name a TeamMate of</span>
             <span id="current-player-name"></span>
           </div>
+          {% endif %}
           <div id="playoffs-mobile-info-slot"></div>
           <div id="win-panel" class="win-panel" hidden>
             <button class="win-box" id="your-win-box" type="button" aria-expanded="false">
@@ -397,7 +419,7 @@
               <div id="opp-win-pips" class="win-pips"></div>
             </button>
           </div>
-          <details id="powerup-panel" class="powerup-panel" hidden>
+          <details id="powerup-panel" class="powerup-panel{% if baseball_playfield %} bb-whiteboard{% endif %}" hidden>
             <summary>Powerups</summary>
             <div class="powerup-box">
               <div class="powerup-box-label">Your Powerups</div>
@@ -411,6 +433,7 @@
             </div>
           </details>
           <form id="guess-form" autocomplete="off" class="guess-form">
+            {% if baseball_playfield %}<label class="bb-score-field-label" for="guess-input">At Bat</label>{% endif %}
             <div class="autocomplete-wrap">
               <input
                 id="guess-input"
@@ -423,12 +446,37 @@
             </div>
             <button type="submit" id="guess-btn" class="primary">Guess</button>
           </form>
+          {% if baseball_playfield %}<div class="bb-score-entry-heading"><span>Instant Replay</span><span class="bb-score-diamond" aria-hidden="true"></span></div>{% endif %}
           <div id="last-move-feedback" class="feedback"></div>
         </div>
+        {% if baseball_playfield %}
+          <div id="bb-playoffs-powerup-slot" class="bb-powerup-slot" hidden></div>
+          <details id="bb-playoffs-win-board" class="bb-whiteboard bb-win-board" hidden>
+            <summary>Win Conditions</summary>
+          </details>
+        </div>
+        {% endif %}
 
         <!-- Stack of players. Newest is rendered first (top). -->
         <div id="card-stack" class="card-stack"></div>
       </div>
+
+      {% if baseball_playfield %}
+      <aside id="bb-strike-tracker" class="bb-strike-tracker" aria-label="Strike tracker">
+        {% for count, label in [(3, 'Strikeouts'), (2, '2 Strikes'), (1, '1 Strike')] %}
+        <section class="bb-strike-group" data-strike="{{ count }}" aria-labelledby="bb-strike-{{ count }}-label">
+          <h3 id="bb-strike-{{ count }}-label">
+            <button class="bb-strike-toggle" type="button" aria-expanded="true" aria-controls="bb-strike-{{ count }}-paper">
+              <span class="bb-strike-label">{{ label }}</span>
+              <span data-strike-total aria-label="Team-seasons">0</span>
+              <svg class="bb-strike-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" width="14" height="14" aria-hidden="true"><path d="m6 9 6 6 6-6" /></svg>
+            </button>
+          </h3>
+          <div id="bb-strike-{{ count }}-paper" class="bb-strike-paper"><ul class="bb-strike-list" hidden></ul></div>
+        </section>
+        {% endfor %}
+      </aside>
+      {% endif %}
 
       <!-- Side panel: lineup + out -->
       <aside id="side-panel" class="side-panel">
@@ -448,13 +496,18 @@
 
   <!-- ===================== FILM REVIEW SCREEN ============== -->
   <section id="fr-screen" class="screen" hidden>
-    <div class="game-layout">
+    <div class="game-layout{% if baseball_playfield %} bb-film-layout{% endif %}">
       <div class="game-main">
+        {% if baseball_playfield %}<div class="bb-film-controls">{% endif %}
         <details class="fr-archive" id="fr-archive">
           <summary>Film Review Archive</summary>
           <div id="fr-archive-list" class="fr-archive-list"></div>
         </details>
-        <div id="fr-summary-banner" class="game-over-banner" hidden>
+        {% if baseball_playfield %}
+          <div id="fr-lineup-board" class="fr-lineup-board" aria-label="Film Review Lineup Board"></div>
+        {% endif %}
+        <div id="fr-summary-banner" class="game-over-banner{% if baseball_playfield %} bb-whiteboard{% endif %}" hidden>
+          {% if baseball_playfield %}<div class="bb-result-label">Final</div>{% endif %}
           <h2 id="fr-summary-text"></h2>
           <p id="fr-summary-detail" class="muted"></p>
           <div id="fr-answer-reveal" class="fr-answer-reveal"></div>
@@ -463,7 +516,7 @@
           </div>
         </div>
 
-        <div id="fr-turn-card" class="turn-card">
+        <div id="fr-turn-card" class="turn-card{% if baseball_playfield %} bb-whiteboard{% endif %}">
           <div class="turn-header">
             <span id="fr-title" class="turn-label">Film Review</span>
             <span id="fr-stats" class="fr-stats"></span>
@@ -473,6 +526,7 @@
             <div id="fr-pair-names"></div>
           </div>
           <form id="fr-guess-form" autocomplete="off" class="guess-form fr-guess-form">
+            {% if baseball_playfield %}<label class="bb-score-field-label" for="fr-team-input">Team &amp; Season</label>{% endif %}
             <div class="autocomplete-wrap team-autocomplete-wrap">
               <input id="fr-team-input" type="text" autocomplete="off" spellcheck="false"
                      placeholder="Team" />
@@ -492,8 +546,16 @@
           <div id="fr-feedback" class="feedback"></div>
         </div>
 
-        <div id="fr-lineup-board" class="fr-lineup-board" aria-label="Film Review Lineup Board"></div>
+        {% if baseball_playfield %}</div>{% else %}
+          <div id="fr-lineup-board" class="fr-lineup-board" aria-label="Film Review Lineup Board"></div>
+        {% endif %}
         <div id="fr-card-stack" class="card-stack"></div>
+        {% if baseball_playfield %}
+        <section id="bb-film-replay" class="bb-whiteboard bb-film-replay" aria-label="Previous Link" hidden>
+          <div class="bb-score-entry-heading"><span>Previous Link</span><span class="bb-score-diamond" aria-hidden="true"></span></div>
+          <div id="bb-film-replay-link" aria-live="polite"></div>
+        </section>
+        {% endif %}
       </div>
     </div>
   </section>
@@ -515,7 +577,7 @@
   </footer>
 
   <script src="{{ url_for('static', filename='headshots.js') }}?v={{ app_version }}"></script>
-  <script src="{{ url_for('static', filename='main.js') }}?v={{ app_version }}"></script>
+  <script src="{{ url_for('static', filename='main.js') }}?v={{ app_version }}{{ '-offline-card50' if offline_preview else '' }}"></script>
 </body>
 </html>
 

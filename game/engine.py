@@ -216,6 +216,21 @@ def get_shared_seasons(
 ) -> list[tuple[str, int]]:
     if a == b:
         return []
+    if isinstance(conn, sqlite3.Connection) and conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE name='teammate_team_seasons'"
+    ).fetchone():
+        scope = sport or "baseball"
+        return conn.execute(
+            """SELECT t.team_id, t.season
+                 FROM compact_player_keys a JOIN compact_player_keys b ON a.scope=b.scope
+                 JOIN teammate_team_seasons p
+                   ON p.scope=a.scope AND p.player_a_key=MIN(a.player_key,b.player_key)
+                   AND p.player_b_key=MAX(a.player_key,b.player_key)
+                 JOIN compact_team_keys t ON t.team_key=p.team_key
+                WHERE a.scope=? AND a.player_id=? AND b.player_id=? AND t.season>=?
+                ORDER BY t.season, t.team_id""",
+            (scope, a, b, min_season),
+        ).fetchall()
     compact_rows = _compact_adjacency_shared_seasons(
         conn, a, b, sport or "baseball", min_season
     )

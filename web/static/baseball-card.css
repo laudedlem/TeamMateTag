@@ -1,0 +1,1449 @@
+@font-face {
+  font-family: "Feltful";
+  src: url("fonts/feltful/feltful_regular.otf") format("opentype");
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+}
+
+.bb-playfield, .bb-film-layout, .bb-match-queue {
+  --bb-strike-1: #f1d75d;
+  --bb-strike-2: #ff9851;
+  --bb-strike-3: #ec4656;
+  --bb-score-paper: #e9edf3;
+  --bb-score-ink: #172c43;
+  --bb-score-muted: #4b5f74;
+  --bb-score-rule: #a9b8c9;
+  --bb-notebook-dashes: repeating-linear-gradient(90deg, #a9cbea 0 4px, transparent 4px 8px);
+  --bb-score-header: #1c3046;
+  --bb-score-lined: repeating-linear-gradient(180deg, transparent 0 calc(1.65rem - 1px), #a0afc749 calc(1.65rem - 1px) 1.65rem);
+  --bb-score-hand: "Feltful", "Segoe Print", "Chalkboard SE", "Comic Sans MS", cursive;
+}
+
+.bb-player-card,
+.bb-deck {
+  --bb-silver: #d5d9e0;
+  --bb-ink: #171e27;
+  width: min(100%, 24rem);
+  margin-inline: auto;
+  min-width: 0;
+}
+
+.bb-player-card {
+  --bb-card-rim: var(--bb-strike, var(--bb-silver));
+  --bb-card-rim-width: 7px;
+  container-type: inline-size;
+  border: var(--bb-card-rim-width) solid var(--bb-card-rim);
+  border-radius: 5px;
+  background: #10151d;
+  color: #f7f8fc;
+  overflow: hidden;
+  font-family: Georgia, "Times New Roman", serif;
+  box-shadow: 0 2px 5px #0006;
+  --bb-blend-1: color-mix(in srgb, var(--bb-team-1) 53%, #141820);
+  --bb-blend-2: color-mix(in srgb, var(--bb-team-2) 46%, #141820);
+  --bb-blend-3: color-mix(in srgb, var(--bb-team-3) 49%, #141820);
+}
+
+.bb-card-header {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: .35rem;
+  min-height: 3.25rem;
+  padding: .4rem .65rem;
+  background: #d5d9e0;
+  color: #171e27;
+  text-align: center;
+}
+
+.bb-card-header h3 {
+  grid-column: 1 / -1;
+  font: 850 2.25rem/1.06 "Aptos Display", "Segoe UI", sans-serif;
+  letter-spacing: 0;
+  margin: 0;
+  white-space: nowrap;
+}
+.bb-player-card .bb-card-header {
+  position: relative;
+  grid-template-columns: minmax(0, 1fr) 2.95rem;
+  align-items: center;
+  min-height: 3.55rem;
+  padding-block: .46rem;
+  overflow: hidden;
+}
+.bb-player-card .bb-card-header:not(:has(.bb-seed-label)) {
+  grid-template-columns: minmax(0, 1fr) 2rem;
+}
+.bb-player-card .bb-card-header::after {
+  content: "";
+  position: absolute;
+  right: -.62rem;
+  top: -1.08rem;
+  width: 3rem;
+  height: 3rem;
+  background: url("baseball-corner.svg") center / contain no-repeat;
+  filter: drop-shadow(0 2px 1px #15100f55);
+  pointer-events: none;
+}
+.bb-player-card .bb-card-header h3 {
+  grid-column: 1;
+  font-family: "Arial Black", "Segoe UI", sans-serif;
+  font-size: 2.65rem;
+  font-style: italic;
+  text-align: left;
+  margin-inline: .04em .16em;
+  scale: 1 1.2;
+  transform-origin: center left;
+}
+.bb-player-card .bb-card-header:not(:has(.bb-seed-label)) h3 { font-size: 2.8rem; }
+.bb-player-card .bb-card-header .bb-name-wrap { white-space: normal; overflow-wrap: anywhere; }
+.bb-player-card[data-strike] .bb-card-header { background: var(--bb-card-rim); }
+.bb-player-card[data-strike] .bb-card-header h3 {
+  color: #fff;
+  -webkit-text-stroke: .105em #151820;
+  paint-order: stroke fill;
+  text-shadow: 0 2px #151820;
+}
+@media (forced-colors: active) {
+  .bb-player-card[data-strike] .bb-card-header h3 { color: CanvasText; -webkit-text-stroke: 0; text-shadow: none; }
+}
+
+.bb-seed-split { display: none; }
+.bb-seed-label {
+  justify-self: end;
+  font: 750 .73rem/1.1 "Aptos", "Segoe UI", sans-serif;
+  text-transform: uppercase;
+  overflow-wrap: anywhere;
+}
+.bb-player-card .bb-seed-label {
+  position: relative;
+  z-index: 1;
+  font-size: .61rem;
+  align-self: end;
+}
+
+.bb-card-field {
+  border: 2px solid #000;
+  background: linear-gradient(106deg, var(--bb-blend-3), var(--bb-blend-2), var(--bb-blend-1));
+}
+.bb-player-card[data-card-colors="2"] .bb-card-field {
+  background: linear-gradient(106deg, var(--bb-blend-2), var(--bb-blend-1));
+}
+.bb-card-photo-field {
+  --bb-photo-min-height: 13.15rem;
+  display: grid;
+  grid-template-columns: minmax(7.15rem, 1.2fr) minmax(0, 2fr);
+  grid-template-rows: auto 1fr;
+  align-items: start;
+  min-height: calc(var(--bb-photo-min-height) + var(--bb-extra-honors, 0) * 1rem);
+  padding: .45rem;
+  gap: .38rem;
+}
+.bb-card-field + .bb-stat-panel {
+  margin-top: var(--bb-card-rim-width);
+  box-shadow: 0 calc(-1 * var(--bb-card-rim-width)) var(--bb-card-rim);
+}
+
+.bb-photo-frame {
+  grid-column: 2;
+  grid-row: 1 / span 2;
+  width: min(100%, 13.4rem);
+  align-self: end;
+  justify-self: center;
+  position: relative;
+}
+
+.bb-portrait {
+  aspect-ratio: 1;
+  position: relative;
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  border-radius: 50%;
+  background: transparent;
+  color: #f5f6fa;
+  font-size: 1.7rem;
+  font-weight: 800;
+}
+
+.bb-portrait img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; clip-path: circle(48%); }
+.bb-awards, .bb-card-bio {
+  background: color-mix(in srgb, var(--bb-team-1) 11%, #f5f1ea);
+  color: color-mix(in srgb, var(--bb-team-1) 78%, #171e27);
+  border: 2px solid #000;
+  border-radius: 6px;
+}
+.bb-awards { grid-area: 2 / 1; align-self: end; padding: .32rem .36rem; }
+.bb-awards h4, .bb-season-count {
+  font-size: .72rem;
+  font-weight: 800;
+  letter-spacing: 0;
+}
+.bb-awards h4 {
+  margin: 0 0 .26rem;
+  text-transform: uppercase;
+}
+.bb-awards ul, .bb-card-teams ul { list-style: none; padding: 0; margin: 0; }
+.bb-awards li { display: grid; grid-template-columns: minmax(0, 1fr) 3ch; gap: .2rem; font: 650 .69rem/1.2 "Segoe UI", sans-serif; }
+.bb-awards li span { text-align: left; overflow-wrap: normal; }
+.bb-awards li + li { border-top: 1px solid color-mix(in srgb, currentColor 23%, transparent); margin-top: .18rem; padding-top: .18rem; }
+.bb-awards li b { text-align: right; font-variant-numeric: lining-nums tabular-nums; white-space: nowrap; }
+.bb-card-bio {
+  grid-area: 1 / 1;
+  display: grid;
+  grid-template-columns: minmax(max-content, 1fr) auto;
+  align-items: center;
+  gap: .35rem;
+  padding: .21rem .22rem;
+  font-size: .7rem;
+  font-family: "Segoe UI", sans-serif;
+  font-variant-numeric: lining-nums tabular-nums;
+  overflow-wrap: anywhere;
+}
+.bb-position {
+  grid-column: 1;
+  justify-self: center;
+  position: relative;
+  isolation: isolate;
+  display: grid;
+  place-items: center;
+  min-width: 2.16rem;
+  min-height: 1.85rem;
+  padding: 0 .12rem;
+  font-size: 1.08rem;
+  line-height: 1;
+  white-space: nowrap;
+}
+.bb-position::before {
+  content: "";
+  position: absolute;
+  inset: 0 0 -.46rem;
+  z-index: -1;
+  background: #fff;
+  clip-path: polygon(0 0, 100% 0, 100% 66%, 50% 100%, 0 66%);
+}
+.bb-bio-career {
+  grid-column: 2;
+  display: flex;
+  align-items: center;
+  gap: .22rem;
+  margin-inline-start: auto;
+}
+.bb-career-years { font-size: .72rem; font-weight: 750; white-space: nowrap; }
+.bb-card-bio img { width: 18px; height: 13px; flex: 0 0 18px; object-fit: contain; }
+
+.bb-stat-panel { background: #d5d9e0; color: #171e27; border: 2px solid #000; }
+.bb-stat-panel + .bb-stat-panel { border-top: 0; }
+.bb-season-panel { background: #e4e7ed; }
+.bb-season-panel small {
+  display: block;
+  color: #465366;
+  font: 650 .64rem/1.1 "Segoe UI", sans-serif;
+}
+.bb-stat-panel h4 {
+  margin: 0;
+  padding: .28rem .35rem .2rem;
+  text-transform: uppercase;
+  font: 750 .68rem/1.3 "Aptos", "Segoe UI", sans-serif;
+}
+.bb-career-stats {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  margin: 0;
+  overflow: hidden;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+}
+.bb-career-stats > div { padding: .15rem .2rem; border-top: 1px solid #a4abb5; }
+.bb-career-stats > div:nth-child(-n+5) { border-top: 0; }
+.bb-career-stats > div:last-child { position: relative; }
+.bb-career-stats > div:last-child::after {
+  content: "";
+  position: absolute;
+  top: -1px;
+  left: 100%;
+  width: 400%;
+  border-top: inherit;
+}
+.bb-career-stats dt { font: 700 .67rem/1.12 "Aptos", "Segoe UI", sans-serif; }
+.bb-career-stats dd { font: 750 .88rem/1.25 "Segoe UI", sans-serif; font-variant-numeric: lining-nums tabular-nums; margin: 0; white-space: nowrap; }
+
+.bb-card-teams {
+  padding: .46rem .6rem .55rem;
+}
+.bb-season-count {
+  position: absolute;
+  bottom: 0;
+  right: 0;
+  text-align: right;
+  line-height: 1.06;
+  color: #fff;
+  -webkit-text-stroke: 1.5px #151922;
+  paint-order: stroke fill;
+  text-shadow: 0 1px 2px #151922;
+  font-variant-numeric: lining-nums tabular-nums;
+}
+.bb-season-count b { font-size: .96rem; }
+.bb-card-teams ul { display: grid; grid-template-columns: repeat(var(--bb-team-columns), minmax(0, 1fr)); gap: .34rem; }
+.bb-card-teams ul + ul { margin-top: .34rem; }
+.bb-card-teams li {
+  min-width: 0;
+  display: grid;
+  justify-items: center;
+  align-content: start;
+  gap: .24rem;
+  text-align: center;
+  padding: .32rem .14rem;
+  border: 1px solid transparent;
+  border-radius: 4px;
+}
+.bb-team-caption { display: grid; gap: .1rem; min-width: 0; font: .8rem/1.2 "Segoe UI", sans-serif; overflow-wrap: anywhere; }
+.bb-team-years { font-size: .77rem; font-variant-numeric: lining-nums tabular-nums; }
+.bb-card-teams img, .bb-team-monogram {
+  flex: 0 0 25px;
+  width: 25px;
+  height: 25px;
+  padding: 3px;
+  object-fit: contain;
+  background: #eef0f3;
+  color: #232b35;
+  border-radius: 4px;
+}
+.bb-team-monogram { display: grid; place-items: center; font-size: .48rem; font-weight: 850; }
+.bb-card-teams img, .bb-card-teams .bb-team-monogram { width: 29px; height: 29px; border-radius: 50%; }
+.bb-card-teams li.bb-team-linked {
+  --bb-link-accent: var(--bb-tile-strike, #b1dffa);
+}
+.bb-team-linked .bb-team-caption {
+  position: relative;
+  isolation: isolate;
+  width: fit-content;
+  max-width: 100%;
+  padding: .11rem .3rem;
+  color: #141b24;
+}
+.bb-team-linked .bb-team-caption::before {
+  content: "";
+  position: absolute;
+  inset: -.24rem -.08rem;
+  z-index: -1;
+  background: color-mix(in srgb, var(--bb-link-accent) 86%, white);
+  clip-path: polygon(0 9%, 21% 3%, 58% 6%, 97% 0, 100% 35%, 98% 63%, 100% 94%, 63% 98%, 33% 94%, 1% 100%, 2% 61%);
+}
+.bb-team-linked .bb-team-years { font-weight: 700; }
+@media (forced-colors: active) {
+  .bb-team-linked .bb-team-caption { border: 1px solid CanvasText; color: CanvasText; }
+}
+[data-strike="1"] { --bb-strike: var(--bb-strike-1, #f1d75d); --bb-tile-strike: var(--bb-strike-1, #f1d75d); }
+[data-strike="2"] { --bb-strike: var(--bb-strike-2, #ff9851); --bb-tile-strike: var(--bb-strike-2, #ff9851); }
+[data-strike="3"] { --bb-strike: var(--bb-strike-3, #ec4656); --bb-tile-strike: var(--bb-strike-3, #ec4656); }
+.bb-team-predecessor {
+  max-width: 100%;
+  color: inherit;
+  font: 400 .9rem/1.05 var(--bb-score-hand, "Segoe UI", sans-serif);
+  -webkit-text-stroke: .2px currentColor;
+  overflow-wrap: anywhere;
+}
+.bb-team-escape {
+  margin: .45rem 0 0;
+  font: 700 .72rem/1.3 "Segoe UI", sans-serif;
+  color: #e2eff9;
+}
+
+.bb-card-stack, .bb-deck-cards { display: grid; gap: .48rem; }
+.bb-deck summary {
+  display: grid;
+  place-items: center;
+  width: 100%;
+  min-height: 3.35rem;
+  margin-inline: auto;
+  padding: .35rem .55rem;
+  cursor: pointer;
+  list-style: none;
+  text-align: center;
+  border-radius: 7px;
+  border: 1px solid #174c37;
+  color: #fff;
+  background: #1b6246;
+  box-shadow: inset 0 0 0 1px #70a58c, inset 0 0 0 4px #286f53, inset 0 0 0 5px #174c37, 0 2px 8px #0006;
+  font: 400 clamp(1.8rem, calc(var(--bb-deck-width, 24rem) * .123), 3.85rem) / 1 var(--bb-score-hand);
+  -webkit-text-stroke: .3px currentColor;
+}
+.bb-deck summary span { scale: 1.43 .83; white-space: nowrap; }
+.bb-deck summary:hover { background: #215c45; }
+.bb-deck[open][data-overlap] summary {
+  color: #1b6246;
+  background: rgb(252 253 253 / .64);
+  border-color: rgb(46 102 77 / .74);
+  box-shadow: inset 0 0 0 1px #e2ede581, inset 0 0 0 4px #a0c1af90, inset 0 0 0 5px #528a7090, 0 2px 8px #0004;
+}
+.bb-deck[open][data-overlap] summary:hover { background: rgb(235 245 238 / .73); }
+.bb-deck summary::-webkit-details-marker { display: none; }
+.bb-deck:not([open]) .bb-deck-close, .bb-deck[open] .bb-deck-open { display: none; }
+.bb-deck[open] .bb-deck-cards { margin-top: .45rem; }
+.bb-deck summary:focus-visible { outline: 2px solid currentColor; outline-offset: -7px; }
+
+.bb-hit-you, .bb-hit-opponent { box-shadow: 0 0 0 2px var(--bb-win); }
+.bb-hit-you { --bb-win: #75d5ff; }
+.bb-hit-opponent { --bb-win: #ff86bf; }
+#fr-card-stack.bb-film-cards { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .65rem; align-items: start; }
+#fr-card-stack.bb-film-cards .bb-card-photo-field { --bb-photo-min-height: 8rem; }
+
+body[data-offline-preview="true"][data-sport="baseball"] #game-screen .game-layout {
+  grid-template-columns: minmax(0, 1fr);
+}
+body[data-offline-preview="true"][data-sport="baseball"] :is(#side-panel, #header-toggles) {
+  display: none;
+}
+
+.bb-game-controls, .bb-strike-tracker { min-width: 0; }
+.bb-strike-tracker {
+  --bb-strike-row: 2.85rem;
+  --bb-strike-pen: #14171b;
+  --bb-strike-dashes: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 8 48' preserveAspectRatio='none'%3E%3Cpath d='M0 45.5h4' stroke='%2336383c' vector-effect='non-scaling-stroke' shape-rendering='crispEdges'/%3E%3C/svg%3E");
+  --bb-strike-font: var(--bb-score-hand);
+  width: min(100%, 24rem);
+  display: grid;
+  align-content: start;
+  gap: .48rem;
+  margin: .2rem auto 0;
+  min-height: 0;
+}
+.bb-strike-group {
+  border: 3px solid color-mix(in srgb, var(--bb-strike) 78%, #8693a8);
+  border-radius: 5px;
+  background: var(--bb-score-paper);
+  color: var(--bb-score-ink);
+  min-width: 0;
+  overflow: hidden;
+}
+.bb-strike-group h3 {
+  margin: 0;
+}
+.bb-strike-group[data-strike="3"] { --bb-strike-marker: #a52432; }
+.bb-strike-group[data-strike="2"] { --bb-strike-marker: #ad480a; }
+.bb-strike-group[data-strike="1"] { --bb-strike-marker: #886600; }
+.bb-strike-toggle {
+  display: flex;
+  align-items: center;
+  gap: .25rem;
+  width: 100%;
+  padding: .36rem .48rem;
+  min-height: 3.2rem;
+  border: 0;
+  border-bottom: 1px solid transparent;
+  border-radius: 0;
+  background: #fcfdfd;
+  color: var(--bb-strike-marker);
+  font: 400 1.82rem/1.04 var(--bb-strike-font);
+  text-align: start;
+  white-space: normal;
+}
+.bb-strike-toggle:hover:not(:disabled) { background: #eef3f8; }
+.bb-strike-toggle:focus-visible { outline: 2px solid #194e9e; outline-offset: -3px; }
+.bb-strike-label { flex: 1 1 auto; min-width: 0; overflow-wrap: break-word; }
+.bb-strike-toggle [data-strike-total] {
+  flex: 0 0 auto;
+  min-width: 2rem;
+  padding: .06rem .18rem;
+  border: 1px solid currentColor;
+  border-radius: 37% 40% 36% 42%;
+  color: inherit;
+  text-align: center;
+  font: 400 1.48rem/1 var(--bb-strike-font);
+  font-variant-numeric: tabular-nums;
+}
+.bb-strike-chevron { flex: 0 0 auto; }
+.bb-strike-toggle[aria-expanded="false"] .bb-strike-chevron { rotate: -90deg; }
+.bb-strike-paper {
+  display: flex;
+  flex-direction: column;
+  min-height: var(--bb-strike-row);
+  max-height: calc(3 * var(--bb-strike-row));
+  padding-inline: .33rem;
+  overflow: auto;
+  scrollbar-width: thin;
+  color-scheme: light;
+}
+.bb-strike-group[data-strike="3"] .bb-strike-paper { max-height: none; overflow: visible; }
+.bb-strike-paper::after {
+  content: "";
+  flex: 1 0 0;
+  background: var(--bb-strike-dashes) left top / 8px var(--bb-strike-row);
+}
+.bb-strike-list {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-auto-rows: minmax(var(--bb-strike-row), auto);
+  flex: 0 0 auto;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.bb-strike-group[data-dense] .bb-strike-list { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.bb-strike-list li {
+  position: relative;
+  min-width: 0;
+  align-content: center;
+  padding: .25rem .14rem;
+  color: var(--bb-strike-pen);
+  font: .91rem/1.2 var(--bb-strike-font);
+  overflow-wrap: anywhere;
+}
+.bb-strike-list li::after {
+  content: "";
+  position: absolute;
+  bottom: 0;
+  left: 0;
+  width: 100%;
+  height: var(--bb-strike-row);
+  pointer-events: none;
+  background: var(--bb-strike-dashes) left bottom / 8px var(--bb-strike-row) repeat-x;
+}
+.bb-strike-group[data-dense] .bb-strike-list li:last-child:nth-child(odd)::after { width: 200%; }
+.bb-strike-team { display: flex; align-items: center; gap: .16rem; }
+.bb-strike-list img, .bb-strike-list .bb-team-monogram {
+  flex: 0 0 .94rem;
+  width: .94rem;
+  height: .94rem;
+  padding: 1px;
+  border-radius: 3px;
+  background: #eef0f3;
+  object-fit: contain;
+}
+.bb-strike-years { display: block; padding-inline-start: 1.1rem; color: var(--bb-strike-pen); }
+.bb-strike-group:not([data-dense]) .bb-strike-list li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: .3rem;
+  padding: .4rem .22rem;
+}
+.bb-strike-group:not([data-dense]) .bb-strike-team { flex: 0 0 auto; max-width: 56%; gap: .34rem; font-size: 1.13rem; }
+.bb-strike-group:not([data-dense]) .bb-strike-team b { min-width: 0; overflow-wrap: break-word; }
+.bb-strike-group:not([data-dense]) .bb-strike-team :is(img, .bb-team-monogram) {
+  flex-basis: 1.35rem;
+  width: 1.35rem;
+  height: 1.35rem;
+}
+.bb-strike-group:not([data-dense]) .bb-strike-years {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  column-gap: .12rem;
+  flex: 1 1 0;
+  min-width: 0;
+  padding: 0;
+  font-size: .96rem;
+  text-align: right;
+}
+.bb-strike-year-run { display: inline-block; white-space: nowrap; }
+.bb-strike-team b, .bb-strike-year-run {
+  font-weight: 400;
+}
+
+body[data-offline-preview="true"][data-sport="baseball"] { --bb-desktop-zoom: 1.2; }
+
+@media (min-width: 901px) and (max-width: 1199px) {
+  body[data-offline-preview="true"][data-sport="baseball"] #game-screen {
+    --bb-viewport-inset: 4.93rem;
+    --bb-sticky-top: calc(64px / var(--bb-desktop-zoom) + .85rem);
+    zoom: var(--bb-desktop-zoom);
+  }
+}
+@media (min-width: 1200px) {
+  body[data-offline-preview="true"][data-sport="baseball"] { zoom: var(--bb-desktop-zoom); }
+}
+@media (min-width: 901px) {
+  html:has(body[data-offline-preview="true"][data-sport="baseball"] #game-screen:not([hidden])) {
+    scrollbar-gutter: stable both-edges;
+  }
+  body[data-offline-preview="true"][data-sport="baseball"]:has(#game-screen:not([hidden])) {
+    min-height: 0;
+    padding-bottom: 0;
+  }
+  body[data-offline-preview="true"][data-sport="baseball"] #game-screen {
+    padding-block: .85rem .55rem;
+  }
+  body[data-offline-preview="true"][data-sport="baseball"] #game-screen .bb-playfield {
+    /* Convert the viewport to the preview's unzoomed layout units. */
+    --bb-deck-toggle-height: 4.65rem;
+    --bb-deck-edge: .75rem;
+    --bb-deck-gap: .6rem;
+    --bb-deck-reserve: calc(var(--bb-deck-toggle-height) + var(--bb-deck-gap) + .2rem);
+    --bb-top-card-height: calc(100dvh / var(--bb-desktop-zoom) - var(--bb-viewport-inset, 5.6rem) - var(--bb-deck-reserve));
+    --bb-strike-column: 12rem;
+    --bb-controls-column: 16rem;
+    grid-template-columns: minmax(0, var(--bb-strike-column)) minmax(0, 33rem) minmax(0, var(--bb-controls-column));
+    grid-template-areas: "strike deck controls";
+    justify-content: center;
+    gap: .8rem;
+  }
+  .bb-playfield .game-main { display: contents; }
+  .bb-playfield #card-stack {
+    grid-area: deck;
+    min-width: 0;
+    gap: var(--bb-deck-gap);
+  }
+  .bb-playfield :is(.bb-player-card, .bb-deck) { width: min(100%, 33rem); }
+  .bb-playfield .bb-photo-frame { width: min(100%, 15.5rem); }
+  .bb-playfield #card-stack > .bb-player-card {
+    display: flex;
+    flex-direction: column;
+    min-height: var(--bb-top-card-height);
+    max-height: var(--bb-top-card-height);
+    overflow: auto;
+    scrollbar-width: thin;
+    color-scheme: dark;
+  }
+  .bb-playfield #card-stack > .bb-player-card > * { flex-shrink: 0; }
+  .bb-playfield #card-stack .bb-player-card .bb-card-photo-field {
+    --bb-photo-min-height: 9.5rem;
+    grid-template-columns: minmax(8.2rem, 1.2fr) minmax(0, 2fr);
+  }
+  .bb-playfield #card-stack > .bb-player-card:not(:has(.bb-stat-panel)) .bb-card-field {
+    display: flex;
+    flex: 1 0 auto;
+    flex-direction: column;
+  }
+  .bb-playfield #card-stack > .bb-player-card:not(:has(.bb-stat-panel)) .bb-card-photo-field { flex: 1 0 auto; }
+  .bb-playfield #card-stack .bb-player-card .bb-photo-frame {
+    width: min(100%, clamp(8.1rem, 46dvh - 13.15rem - var(--bb-portrait-offset, 0rem), 19rem));
+  }
+  .bb-playfield #card-stack > .bb-player-card .bb-stat-panel {
+    display: flex;
+    flex: 2 0 auto;
+    flex-direction: column;
+  }
+  .bb-playfield #card-stack > .bb-player-card .bb-season-panel { flex-grow: 1; }
+  .bb-playfield #card-stack > .bb-player-card .bb-career-stats { flex: 1 0 auto; }
+  .bb-playfield #card-stack .bb-player-card .bb-career-stats > div {
+    align-content: center;
+    padding-block: var(--bb-stat-padding, .22rem);
+  }
+  .bb-playfield #card-stack .bb-player-card .bb-stat-panel h4 { padding-block: .19rem .1rem; }
+  .bb-playfield #card-stack .bb-player-card .bb-career-stats dd { line-height: 1.13; }
+  .bb-playfield #card-stack .bb-player-card .bb-season-panel dd { white-space: normal; }
+  .bb-playfield #card-stack .bb-player-card .bb-season-panel small { display: inline-block; }
+  .bb-playfield #card-stack .bb-player-card .bb-card-header:has(.bb-seed-label) { grid-template-columns: minmax(0, 1fr) auto; }
+  .bb-playfield #card-stack .bb-player-card .bb-seed-label { font-size: .85rem; padding-bottom: .12rem; }
+  .bb-playfield #card-stack .bb-player-card .bb-card-bio { padding: .28rem .31rem; gap: .24rem; }
+  .bb-playfield #card-stack .bb-player-card .bb-career-years { font-size: .95rem; }
+  .bb-playfield #card-stack .bb-player-card .bb-position { min-width: 2.6rem; min-height: 2.05rem; font-size: 1.36rem; }
+  .bb-playfield #card-stack .bb-player-card .bb-card-bio img { width: 25px; height: 17px; flex-basis: 25px; }
+  .bb-playfield #card-stack > .bb-deck summary {
+    position: fixed;
+    z-index: 3;
+    inset-inline: 0;
+    translate: calc((var(--bb-strike-column) - var(--bb-controls-column)) / 2) 0;
+    bottom: var(--bb-deck-edge);
+    width: var(--bb-deck-width, 33rem);
+    height: var(--bb-deck-toggle-height);
+  }
+  .bb-playfield #card-stack > .bb-deck[open] { padding-bottom: var(--bb-deck-reserve); }
+  .bb-playfield #card-stack > .bb-deck .bb-deck-cards { margin-top: 0; }
+  .bb-playfield #card-stack .bb-player-card .bb-card-teams { padding-block: .34rem .38rem; }
+  .bb-playfield #card-stack .bb-player-card .bb-card-teams li { padding-block: .2rem; gap: .16rem; }
+  .bb-playfield .bb-team-caption { font-size: .94rem; }
+  .bb-playfield .bb-team-years { font-size: .91rem; }
+  .bb-playfield .bb-card-teams :is(img, .bb-team-monogram) { width: 38px; height: 38px; }
+  .bb-strike-tracker, .bb-game-controls {
+    position: sticky;
+    top: var(--bb-sticky-top, calc(64px + .85rem));
+  }
+  .bb-strike-tracker {
+    grid-area: strike;
+    min-height: var(--bb-top-card-height);
+    grid-template-rows: var(--bb-strike-rows, repeat(3, minmax(0, 1fr)));
+    margin: 0;
+    gap: .65rem;
+  }
+  .bb-strike-tracker[data-long-sheet] { position: static; }
+  .bb-strike-group { display: grid; grid-template-rows: auto minmax(0, 1fr); min-height: 0; }
+  .bb-strike-group:has(.bb-strike-paper[hidden]) { grid-template-rows: auto; }
+  .bb-strike-toggle { padding: .42rem .38rem; }
+  .bb-strike-tracker .bb-strike-group .bb-strike-paper { min-height: 0; max-height: none; }
+  .bb-game-controls { grid-area: controls; z-index: 2; }
+  .bb-game-controls .turn-prompt { display: grid; gap: .12rem; overflow-wrap: anywhere; }
+  .bb-game-controls .guess-form { display: grid; grid-template-columns: minmax(0, 1fr); gap: .38rem; }
+  .bb-game-controls #guess-btn { justify-self: end; }
+  .bb-game-controls #game-over-banner { overflow-wrap: anywhere; }
+}
+
+@media (min-width: 901px) and (max-width: 1090px) {
+  body[data-offline-preview="true"][data-sport="baseball"] #game-screen .bb-playfield {
+    --bb-strike-column: 10.5rem;
+    --bb-controls-column: 14rem;
+  }
+  .bb-strike-toggle { font-size: 1.55rem; }
+}
+
+.bb-game-controls .banner-buttons { flex-wrap: wrap; }
+.bb-game-controls .banner-buttons button { overflow-wrap: normal; }
+.bb-game-controls #home-from-banner-btn { white-space: nowrap; }
+
+.bb-whiteboard,
+.bb-powerup-slot .powerup-panel.bb-whiteboard[open],
+#start-screen .bb-match-queue {
+  --bb-board-ink: #20262d;
+  --bb-board-marker: var(--bb-score-hand);
+  --bb-marker-blue: #174da4;
+  --bb-marker-red: #aa2633;
+  --bb-sheet: #fcfdfd;
+  --bb-sheet-line: #aeb6bd;
+  --bb-sheet-blue: #333b43;
+  --text: var(--bb-board-ink);
+  --text-muted: #42464a;
+  --bg-elevated: #f5f7fa;
+  --bg-hover: #dce6f1;
+  --border: var(--bb-score-rule);
+  --border-strong: #798da4;
+  --good: #166244;
+  --bad: #9f2530;
+  --burn: #984b0c;
+  position: static;
+  margin-bottom: 0;
+  padding: 1rem .91rem .9rem;
+  border: 1px solid #747b81;
+  border-radius: 8px;
+  background: var(--bb-sheet);
+  color: var(--bb-score-ink);
+  box-shadow: inset 0 0 0 1px #e5eaed, inset 0 0 0 4px #bec7ce,
+    inset 0 0 0 5px #8b979f, inset 0 0 0 7px #eef1f3, 0 3px 8px #0005;
+  font-family: "Segoe UI", sans-serif;
+}
+.bb-game-controls #turn-card.your-turn { border-color: #174da4; }
+.bb-turn-top {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: .42rem;
+  padding: .1rem .18rem .64rem;
+  margin: 0 0 .68rem;
+}
+.bb-turn-status { display: flex; flex-wrap: wrap; align-items: baseline; gap: .25rem .5rem; margin-bottom: .4rem; }
+.bb-turn-status:not(:has(.turn-label:not(:empty), [id]:not(.turn-label):not([hidden]))) { display: none; }
+.bb-game-controls .turn-label { color: #334b49; font: 750 .73rem/1.12 Georgia, serif; letter-spacing: 0; }
+.bb-pitch-clock {
+  padding: .22rem;
+  border: 1px solid #434744;
+  border-radius: 2px;
+  background: #242726;
+  box-shadow: inset 0 0 0 2px #353a37;
+}
+.bb-game-controls .timer {
+  --bb-led: #ff765d;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: .12rem;
+  width: 5.35rem;
+  height: 2.55rem;
+  min-width: 0;
+  padding: .16rem .16rem;
+  border: 1px solid #403836;
+  border-radius: 2px;
+  background: #0e100f;
+  color: var(--bb-led);
+  font: 750 1.18rem/1.2 ui-monospace, Consolas, monospace;
+  letter-spacing: 0;
+}
+.bb-game-controls .timer svg { width: 1.08rem; height: 2rem; flex: 0 1 auto; fill: #301b17; }
+.bb-game-controls .timer .lit { fill: var(--bb-led); }
+.bb-game-controls .timer.countdown { --bb-led: #ffc070; }
+.bb-game-controls .timer.bb-clock-low { --bb-led: #ff513c; }
+.bb-clock-fraction { display: flex; align-self: center; align-items: end; gap: .08rem; padding-top: .5rem; }
+.bb-game-controls .timer .bb-clock-fraction svg { width: .67rem; height: 1.26rem; }
+.bb-clock-fraction i { width: .23rem; height: .23rem; margin: 0 .06rem .07rem .02rem; background: var(--bb-led); }
+.bb-game-controls .turn-prompt {
+  display: grid;
+  gap: .1rem;
+  min-width: 0;
+  margin: 0;
+  padding: .12rem .08rem;
+  overflow-wrap: anywhere;
+  font: 700 .82rem/1.2 Georgia, serif;
+}
+.bb-game-controls .turn-prompt .muted { white-space: nowrap; font: 700 .72rem/1.2 "Segoe UI", Arial, sans-serif; }
+@media (min-width: 901px) and (max-width: 1090px) {
+  .bb-turn-top { gap: .22rem; padding-inline: 0; }
+  .bb-game-controls .turn-prompt .muted { font-size: .64rem; }
+  .bb-game-controls .timer { width: 4.6rem; }
+}
+.bb-game-controls #current-player-name { color: var(--bb-marker-blue); font: 400 1.63rem/1.1 var(--bb-board-marker); }
+.bb-game-controls #guess-form {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 0;
+  border: 2px solid var(--bb-marker-blue);
+  border-radius: 4px;
+}
+.bb-score-field-label, .bb-score-entry-heading {
+  padding: .32rem .5rem;
+  background: #fff;
+  color: var(--bb-board-ink);
+  font: 800 .72rem/1.2 "Segoe UI", sans-serif;
+  text-transform: uppercase;
+}
+.bb-score-field-label {
+  grid-column: 1 / -1;
+  color: var(--bb-marker-red);
+  font: 400 1.13rem/1.08 var(--bb-board-marker);
+}
+.bb-game-controls #guess-input {
+  min-width: 0;
+  min-height: 3.75rem;
+  padding: .5rem .54rem;
+  border: 0;
+  border-radius: 0;
+  background: #fff;
+  color: var(--bb-marker-blue);
+  font: 400 1.65rem/1.15 var(--bb-board-marker);
+}
+.bb-game-controls #guess-input::placeholder { color: #45494b; opacity: 1; }
+.bb-game-controls #guess-input:focus-visible { outline: 2px solid #316b96; outline-offset: -3px; box-shadow: none; }
+.bb-game-controls .autocomplete-list { max-height: none; overflow: visible; color: var(--bb-score-ink); }
+.bb-game-controls .autocomplete-list li { display: grid; grid-template-columns: minmax(0, 1fr); gap: .1rem; }
+.bb-game-controls .autocomplete-list .ac-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bb-game-controls .autocomplete-list .ac-years { min-height: 1em; }
+.bb-game-controls .autocomplete-list .ac-name { font: 400 1.25rem/1.12 var(--bb-board-marker); }
+.bb-game-controls #guess-btn,
+.bb-game-controls #game-over-banner .banner-buttons button {
+  min-height: 2.38rem;
+  border: 1px solid var(--bb-score-header);
+  border-radius: 3px;
+  padding: .36rem .72rem;
+  background: var(--bb-score-header);
+  color: #f7f9fc;
+  font: 750 .87rem/1.2 "Segoe UI", sans-serif;
+}
+.bb-game-controls #guess-btn:hover:not(:disabled),
+.bb-game-controls #game-over-banner .banner-buttons button:hover:not(:disabled) { background: #314d68; }
+.bb-game-controls #game-over-banner .banner-buttons button.secondary { background: #f7f9fc; color: var(--bb-score-ink); }
+.bb-game-controls #game-over-banner .banner-buttons button.secondary:hover:not(:disabled) { background: #dce6f1; }
+.bb-game-controls #guess-btn {
+  justify-self: stretch;
+  min-width: 3.45rem;
+  padding-inline: .38rem;
+  border: 0;
+  border-left: 1px solid var(--bb-marker-blue);
+  border-radius: 0 0 2px 0;
+  background: var(--bb-marker-blue);
+  font: 800 .81rem/1.2 "Segoe UI", sans-serif;
+}
+.bb-game-controls .bb-score-entry-heading {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-top: .92rem;
+  padding-inline: .12rem;
+  font: 400 1.28rem/1.12 var(--bb-board-marker);
+}
+:is(.bb-playfield, .bb-film-layout) :is(.bb-strike-toggle[aria-expanded="true"], .bb-turn-top, .bb-score-field-label, .bb-score-entry-heading),
+.bb-film-layout #fr-turn-card .turn-header,
+.bb-powerup-slot #powerup-panel > summary,
+.bb-win-board[open] > summary,
+.bb-match-queue .queue-challenge-box {
+  border-bottom: 1px solid #a9cbea;
+  border-image: var(--bb-notebook-dashes) 1;
+}
+.bb-score-diamond { width: .62rem; height: .62rem; margin-inline: .12rem; border: 2px solid var(--bb-marker-red); rotate: 43deg; }
+.bb-game-controls .feedback {
+  margin: 0;
+  min-height: 6rem;
+  border: 0;
+  border-radius: 0;
+  padding: .42rem .45rem;
+  background: var(--bb-sheet);
+  overflow-wrap: anywhere;
+}
+.bb-game-controls .feedback:empty { background: url("baseball-coach-field.svg") center / auto 90% no-repeat; }
+.bb-game-controls .feedback:has(.bb-feedback-score) { padding: 0; }
+.bb-game-controls .feedback:has(.bb-feedback-rejected) { padding: 0; }
+.bb-feedback-rejected {
+  display: grid;
+  gap: .34rem;
+  padding: .38rem .08rem;
+  text-align: center;
+  font: 400 1.48rem/1.13 var(--bb-board-marker);
+  -webkit-text-stroke: .25px currentColor;
+}
+.bb-feedback-rejected strong { color: var(--bb-marker-red); font-size: 1.65rem; font-weight: 400; }
+.bb-feedback-rejected ul { border-block: 1px solid var(--bb-sheet-line); margin: 0; padding: .17rem 0; list-style: none; }
+.bb-feedback-rejected li { padding: .23rem .18rem; }
+.bb-feedback-rejected mark {
+  padding: .1rem .34rem;
+  background: linear-gradient(177deg, transparent 7%, #ffb8bf 9% 92%, transparent 94%);
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+  color: #711823;
+}
+.bb-feedback-rejected small { font: .75rem/1.2 "Segoe UI", sans-serif; }
+.bb-feedback-retry { color: var(--bb-marker-blue); }
+.bb-feedback-score { background: var(--bb-sheet); }
+.bb-feedback-score:not(:last-child) { margin-bottom: .24rem; }
+.bb-feedback-pair {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  text-align: center;
+}
+.bb-feedback-player {
+  display: grid;
+  align-content: start;
+  justify-items: center;
+  gap: .23rem;
+  min-width: 0;
+  padding: .56rem .2rem .45rem;
+  color: var(--bb-board-ink);
+  font: 400 1.25rem/1.14 var(--bb-board-marker);
+}
+.bb-feedback-player + .bb-feedback-player { border-left: 1px solid var(--bb-sheet-line); }
+.bb-feedback-player:first-child { color: var(--bb-marker-blue); }
+.bb-feedback-player:nth-child(2) { color: var(--bb-marker-red); }
+.bb-feedback-player b { font-weight: inherit; }
+.bb-feedback-photo {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  overflow: hidden;
+  border-radius: 50%;
+  border: 2px solid currentColor;
+  background: #edf1f5;
+}
+.bb-feedback-photo img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.bb-feedback-score ul { margin: 0; padding: 0; list-style: none; }
+.bb-feedback-score li {
+  padding: .37rem .3rem;
+  border-top: 1px solid var(--bb-sheet-line);
+  color: var(--bb-board-ink);
+  font: 400 1.22rem/1.14 var(--bb-board-marker);
+  text-align: center;
+}
+.bb-replay-team, .bb-replay-years { display: block; }
+.bb-replay-years { color: var(--bb-marker-blue); }
+.bb-replay-years span { display: inline-block; white-space: nowrap; }
+.bb-game-controls .playoff-opening-lock { color: #715116; }
+.bb-game-controls #winner-text {
+  margin: 0;
+  padding: .45rem .18rem;
+  color: var(--bb-marker-blue);
+  font: 400 1.9rem/1.12 var(--bb-board-marker);
+  overflow-wrap: anywhere;
+}
+.bb-result-label {
+  width: fit-content;
+  margin-inline: auto;
+  padding: .08rem .42rem .04rem;
+  color: var(--bb-marker-red);
+  font: 400 1.25rem/1.08 var(--bb-board-marker);
+  text-transform: uppercase;
+}
+.bb-result-label, .bb-feedback-retry {
+  position: relative;
+  justify-self: center;
+  width: fit-content;
+  max-width: 100%;
+  padding-bottom: .38rem;
+}
+.bb-result-label::after, .bb-feedback-retry::after {
+  content: "";
+  position: absolute;
+  inset: auto 0 0;
+  height: .42rem;
+  background: currentColor;
+  mask: url("baseball-brush-underline.svg?v=2") center / 100% 100% no-repeat;
+  pointer-events: none;
+}
+@media (forced-colors: active) {
+  .bb-result-label, .bb-feedback-retry { text-decoration: underline; }
+  .bb-feedback-rejected mark { outline: 1px solid currentColor; }
+}
+.bb-game-controls #game-over-summary {
+  margin: 0 0 .6rem;
+  padding: .4rem .24rem .53rem;
+  border-block: 1px solid var(--bb-sheet-line);
+  background: var(--bb-sheet);
+  color: var(--bb-board-ink);
+  font: 400 1.25rem/1.16 var(--bb-board-marker);
+}
+.bb-game-controls #game-over-banner #play-again-btn { background: var(--bb-marker-blue); }
+.bb-game-controls #game-over-banner #play-again-btn:hover:not(:disabled) { background: #123d80; }
+.bb-game-controls :is(#guess-input, .ac-name, #current-player-name, .bb-score-field-label,
+  .bb-score-entry-heading, .bb-feedback-player b, .bb-feedback-score li, .bb-result-label,
+  #winner-text, #game-over-summary),
+.bb-strike-tracker :is(.bb-strike-label, [data-strike-total], .bb-strike-team b, .bb-strike-year-run) {
+  -webkit-text-stroke: .35px currentColor;
+}
+.bb-game-controls #guess-input::placeholder { -webkit-text-stroke: .35px currentColor; }
+.bb-game-controls .friend-gameover-challenge {
+  --text: #f4f6fa;
+  --text-muted: #c8d4e2;
+  color: var(--text);
+}
+.bb-game-controls #win-panel .win-box {
+  --text: #172c43;
+  --text-muted: #425770;
+  padding: .28rem .36rem;
+  border: 1px solid #a9b8c9;
+  border-radius: 4px;
+  background: #eef4fa;
+}
+.bb-game-controls #win-panel .win-box:hover,
+.bb-game-controls #win-panel .win-box.expanded { border-color: var(--bb-marker-blue); }
+.bb-game-controls #win-panel .win-box .powerup-box-label { color: #425770; }
+.bb-game-controls #win-panel .win-box :is(.powerup-name, .win-progress-count) { color: #173d77; }
+.bb-game-controls #win-panel .win-pip { border-color: #946618; }
+.bb-game-controls #win-panel .win-pip.filled { background: #b07810; }
+.bb-win-board #win-panel {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  margin: .35rem 0 0;
+}
+.bb-win-board #win-panel .win-box {
+  display: grid;
+  grid-template: "label pips" auto "name pips" auto "detail detail" auto / minmax(0, 1fr) auto;
+  text-align: left;
+}
+.bb-win-board .win-box .powerup-box-label { grid-area: label; text-align: left; }
+.bb-win-board .win-box .powerup-name { grid-area: name; text-align: left; white-space: normal; }
+.bb-win-board .win-box .win-pips { grid-area: pips; align-self: center; max-width: 4rem; justify-content: flex-end; }
+.bb-win-board .win-box .muted { display: grid; grid-area: detail; gap: .25rem; min-width: 0; }
+.bb-win-board .win-box .muted:empty { display: none; }
+.bb-win-board .win-box .win-hit-player small { color: #71480e; }
+.bb-game-controls #turn-card.playoffs-powerup-active {
+  outline: 2px solid var(--chip-color, #174da4);
+  outline-offset: -3px;
+}
+
+.bb-game-controls :is(.bb-powerup-slot, .bb-win-board) {
+  min-width: 0;
+  margin-top: .55rem;
+}
+.bb-powerup-slot #powerup-panel,
+.bb-game-controls .bb-win-board {
+  display: block;
+  padding: .63rem .67rem .67rem;
+}
+.bb-powerup-slot #powerup-panel > summary,
+.bb-win-board > summary {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-start;
+  gap: .28rem .4rem;
+  min-height: 2.35rem;
+  padding: .19rem .16rem .3rem;
+  border-width: 0 0 1px;
+  border-radius: 0;
+  background: var(--bb-sheet);
+  cursor: pointer;
+  list-style: none;
+}
+.bb-win-board > summary::-webkit-details-marker { display: none; }
+.bb-game-controls :is(#powerup-panel, .bb-win-board) > summary::after {
+  content: "";
+  width: .34rem;
+  height: .34rem;
+  margin: 0 .14rem 0 .15rem;
+  border: solid var(--bb-marker-blue);
+  border-width: 0 2px 2px 0;
+  rotate: 45deg;
+}
+.bb-game-controls :is(#powerup-panel, .bb-win-board)[open] > summary::after { rotate: 225deg; }
+.bb-powerup-slot #powerup-panel > summary .powerup-summary-main,
+.bb-win-board > summary {
+  margin-right: auto;
+  padding: 0;
+  border: 0;
+  color: var(--bb-marker-blue);
+  font: 400 1.35rem/1.1 var(--bb-board-marker);
+  -webkit-text-stroke: .35px currentColor;
+}
+.bb-win-board > summary { justify-content: space-between; }
+.bb-game-controls :is(#powerup-panel, .bb-win-board):not([open]) > summary { border-bottom: 0; }
+.bb-powerup-slot #powerup-panel > summary :is(span:not(.powerup-summary-main), small) {
+  border-color: #bacbdc;
+  border-radius: 4px;
+  padding: .2rem .25rem;
+  background: #eef4fa;
+  color: #254566;
+  font-size: .65rem;
+  white-space: nowrap;
+}
+.bb-powerup-slot #powerup-panel[open] .powerup-box {
+  grid-template-columns: minmax(0, 1fr);
+  gap: .38rem;
+  padding: .42rem .1rem .3rem;
+  border: 0;
+  border-radius: 0;
+  background: none;
+}
+.bb-powerup-slot #powerup-panel[open] .powerup-box .powerup-name {
+  color: var(--bb-board-ink);
+  font: 400 1.04rem/1.15 var(--bb-board-marker);
+  -webkit-text-stroke: .25px currentColor;
+}
+.bb-powerup-slot #powerup-panel[open].powerups-opening-locked #your-powerup-name {
+  color: var(--bb-marker-red);
+}
+.bb-powerup-slot #powerup-panel[open] #your-powerup-desc {
+  grid-template-columns: repeat(auto-fit, minmax(min(95px, 100%), 1fr));
+}
+.bb-powerup-slot #powerup-panel[open] #your-powerup-desc .powerup-chip {
+  grid-template-columns: 1.02rem minmax(0, 1fr);
+  grid-template-rows: auto 1fr;
+  column-gap: .23rem;
+  min-height: 2.64rem;
+  padding: .32rem .24rem;
+  align-items: start;
+  border: 1px solid color-mix(in srgb, var(--chip-color, #7588a3) 64%, #4d5e6b);
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--chip-color, #7588a3) 12%, white);
+  color: var(--bb-board-ink);
+}
+.bb-powerup-slot #powerup-panel[open] #your-powerup-desc .powerup-chip:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--chip-color, #7588a3) 34%, white);
+}
+.bb-powerup-slot #powerup-panel[open] #your-powerup-desc .powerup-chip:disabled { opacity: .76; }
+.bb-powerup-slot #powerup-panel[open] #your-powerup-desc .powerup-chip.used {
+  opacity: .57;
+  text-decoration: line-through;
+}
+.bb-powerup-slot #powerup-panel[open] #your-powerup-desc .powerup-icon {
+  inline-size: 1.02rem;
+  block-size: 1.02rem;
+  min-width: 0;
+  grid-row: 1;
+  align-self: start;
+}
+.bb-powerup-slot #powerup-panel[open] #your-powerup-desc :is(.powerup-label, .powerup-desc) {
+  color: var(--bb-board-ink);
+  overflow-wrap: anywhere;
+}
+.bb-powerup-slot #powerup-panel[open] #your-powerup-desc .powerup-desc { grid-column: 1 / -1; }
+.bb-powerup-slot #powerup-panel[open] #your-powerup-desc .powerup-label { font-size: .72rem; }
+.bb-powerup-slot #powerup-panel[open] #opp-powerup-desc .opponent-powerup-name {
+  color: var(--bb-board-ink);
+  border-color: #becad6;
+  background: #edf2f8;
+}
+
+@media (min-width: 901px) {
+  .bb-game-controls:has(.bb-powerup-slot:not([hidden])) {
+    display: flex;
+    flex-direction: column;
+    height: var(--bb-top-card-height);
+  }
+  .bb-game-controls:has(.bb-powerup-slot:not([hidden])) #turn-card {
+    flex: 0 0 auto;
+    padding-block: .65rem;
+  }
+  .bb-game-controls:has(.bb-powerup-slot:not([hidden])) .bb-turn-top {
+    padding: .02rem .04rem .28rem;
+    margin-bottom: .3rem;
+  }
+  .bb-game-controls:has(.bb-powerup-slot:not([hidden])) #guess-input { min-height: 2.8rem; }
+  .bb-game-controls:has(.bb-powerup-slot:not([hidden])) .bb-score-entry-heading { margin-top: .48rem; }
+  .bb-game-controls:has(.bb-powerup-slot:not([hidden])) .feedback { min-height: 3.1rem; }
+  .bb-powerup-slot:has(#powerup-panel[open]) {
+    display: grid;
+    grid-template-rows: minmax(0, 1fr);
+    flex: 1 1 auto;
+    min-height: 5.6rem;
+  }
+  .bb-game-controls .bb-win-board { flex: 0 0 auto; margin-top: auto; }
+  .bb-game-controls .bb-win-board[open] { max-height: min(42%, 19rem); min-height: 6rem; }
+  .bb-game-controls:has(.bb-powerup-slot #powerup-panel[open]) .bb-win-board { margin-top: .55rem; }
+  .bb-powerup-slot #powerup-panel[open],
+  .bb-game-controls .bb-win-board[open] { overflow: auto; scrollbar-width: thin; }
+  .bb-game-controls :is(#powerup-panel, .bb-win-board)[open] > summary { position: sticky; top: -.16rem; z-index: 1; }
+}
+
+@media (min-width: 901px) and (max-height: 830px) {
+  .bb-game-controls:has(.bb-powerup-slot:not([hidden])) #turn-card {
+    display: flex;
+    flex-direction: column;
+    max-height: calc(100% - 10.1rem);
+  }
+  .bb-game-controls:has(.bb-powerup-slot:not([hidden])) #turn-card > :not(.feedback) { flex-shrink: 0; }
+  .bb-game-controls:has(.bb-powerup-slot:not([hidden])) #turn-card #last-move-feedback:not(:empty) {
+    min-height: 0;
+    overflow-y: auto;
+    scrollbar-width: thin;
+  }
+  .bb-game-controls:has(.bb-powerup-slot:not([hidden])) :is(.bb-score-field-label, .bb-score-entry-heading) {
+    font-size: 1rem;
+    padding-block: .18rem;
+  }
+  .bb-game-controls:has(.bb-powerup-slot:not([hidden])) #current-player-name { font-size: 1.4rem; }
+  .bb-game-controls:has(.bb-powerup-slot:not([hidden])) #guess-input { min-height: 2.25rem; font-size: 1.28rem; }
+  .bb-game-controls:has(.bb-powerup-slot:not([hidden])) .feedback:empty { min-height: 1.8rem; }
+}
+
+body[data-offline-preview="true"][data-sport="baseball"] #fr-screen .bb-film-layout {
+  grid-template-columns: minmax(0, 1fr);
+  width: min(100%, 78rem);
+  margin-inline: auto;
+}
+.bb-film-layout .game-main { display: grid; gap: .65rem; min-width: 0; }
+.bb-film-controls { display: grid; align-content: start; gap: .65rem; min-width: 0; }
+.bb-film-layout #fr-card-stack.bb-film-cards { margin: 0; }
+.bb-film-layout #fr-card-stack .bb-player-card { width: 100%; }
+.bb-film-layout .bb-film-replay { overflow-wrap: anywhere; }
+.bb-film-replay .bb-score-entry-heading { display: flex; justify-content: space-between; align-items: center; font: 400 1.28rem/1.12 var(--bb-board-marker); }
+@media (min-width: 901px) {
+  .bb-film-layout .game-main {
+    grid-template-columns: minmax(0, 2fr) minmax(15rem, .95fr);
+    grid-template-rows: auto 1fr;
+    grid-template-areas: "players controls" "replay controls";
+    align-items: start;
+  }
+  .bb-film-layout #fr-card-stack { grid-area: players; }
+  .bb-film-controls { grid-area: controls; }
+  .bb-film-replay { grid-area: replay; }
+}
+.bb-film-layout #fr-turn-card .turn-header { flex-wrap: wrap; gap: .22rem .5rem; margin-bottom: .55rem; padding-bottom: .24rem; }
+.bb-film-layout #fr-title { color: var(--bb-marker-blue); font: 400 1.33rem/1.16 var(--bb-board-marker); }
+.bb-film-layout #fr-stats { flex-shrink: 0; color: var(--bb-board-ink); font-size: .96rem; }
+.bb-film-layout #fr-stats .stat-foul { color: #8c500d; }
+.bb-film-layout #fr-pair-names, .bb-film-layout #fr-summary-text {
+  color: var(--bb-marker-blue);
+  font: 400 1.78rem/1.12 var(--bb-board-marker);
+  overflow-wrap: anywhere;
+}
+.bb-film-layout #fr-pair-names .arrow { margin-inline: .35em; color: var(--bb-marker-red); }
+.bb-film-layout .fr-guess-form {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  gap: 0;
+  border: 2px solid var(--bb-marker-blue);
+  border-radius: 4px;
+}
+.bb-film-layout .fr-guess-form:has(#fr-year-input[hidden]) { grid-template-columns: minmax(0, 1fr) auto; }
+.bb-film-layout .fr-guess-form input {
+  width: 100%;
+  min-height: 2.85rem;
+  min-width: 0;
+  border: 0;
+  border-radius: 0;
+  padding: .42rem .52rem;
+  background: #fff;
+  color: var(--bb-marker-blue);
+  font: 400 1.36rem/1.15 var(--bb-board-marker);
+}
+.bb-film-layout .fr-guess-form #fr-year-input { width: min(15vw, 5rem); border-left: 1px solid #bccbdf; }
+.bb-film-layout :is(.fr-guess-form button, #fr-home) {
+  background: var(--bb-marker-blue);
+  color: #fff;
+  padding-inline: .65rem;
+  border-radius: 3px;
+}
+.bb-film-layout .autocomplete-list { max-height: none; overflow: visible; color: var(--bb-score-ink); }
+.bb-film-layout #fr-feedback:not(:empty) {
+  background: transparent;
+  border: 0;
+  padding: .25rem .1rem 0;
+  font: 400 1.2rem/1.16 var(--bb-board-marker);
+}
+.bb-film-layout #fr-feedback:empty { display: none; }
+.bb-film-layout .fr-archive,
+.bb-film-layout .fr-board-toggle {
+  margin: 0;
+  border: 1px solid #a9b8c9;
+  border-radius: 6px;
+  background: #f3f7fb;
+  color: #234d80;
+  padding: .35rem .6rem;
+}
+.bb-film-layout .fr-archive summary,
+.bb-film-layout .fr-board-toggle span:first-child { font: 400 1.2rem/1.12 var(--bb-score-hand); }
+.bb-film-layout .fr-archive summary { color: #234d80; }
+.bb-film-layout .fr-archive-day { color: #172c43; background: #e7eef6; }
+.bb-film-layout .fr-archive-status { color: #4b5f74; }
+.bb-film-layout .fr-archive-action { color: #f7f9fc; background: #234d80; }
+.bb-film-layout .fr-lineup-board {
+  margin: 0;
+  padding: .4rem;
+  border: 1px solid #8b979f;
+  background: #e5eaed;
+}
+.bb-film-layout .fr-lineup-board:not(.collapsed) .fr-board-toggle { margin-bottom: .4rem; }
+.bb-film-layout .sport-baseball .fr-board-surface {
+  max-width: 36rem;
+  margin-inline: auto;
+  border: 1px solid #a9b8c9;
+  background: #fcfdfd;
+}
+.bb-film-layout .fr-baseball-svg :is(path, rect, ellipse) {
+  stroke: #30465b;
+  stroke-width: .65;
+}
+.bb-film-layout .fr-baseball-svg .fr-baseball-mound { fill: #e4edf6; }
+.bb-film-layout .fr-baseball-svg .fr-baseball-rubber { stroke: #30465b; }
+.bb-film-layout .fr-board-slot {
+  border-color: #9badbe;
+  background: #e8eef6;
+  color: #234d80;
+}
+.bb-film-layout .fr-board-slot.filled {
+  border-color: #234d80;
+  background: #d9e7f8;
+  color: #173d77;
+}
+.bb-film-layout .fr-board-slot .fr-board-role,
+.bb-film-layout .fr-board-slot .fr-board-player { color: inherit; }
+.bb-film-layout .fr-board-slot.earned { border-color: #166244; background: #e3f3ec; color: #166244; }
+.bb-film-layout .fr-board-slot.missed { border-color: #9f2530; background: #f9e7e9; color: #9f2530; }
+.bb-film-layout .fr-board-toggle span:last-child { color: #254566; }
+.bb-film-layout :is(#fr-title, #fr-pair-names, #fr-summary-text, #fr-feedback, .bb-result-label, .bb-score-field-label) {
+  -webkit-text-stroke: .35px currentColor;
+}
+
+#start-screen .bb-match-queue {
+  padding: 1.2rem 1.15rem 1.35rem;
+  text-align: center;
+}
+.bb-match-queue h2 {
+  color: var(--bb-marker-blue);
+  font: 400 2.05rem/1.15 var(--bb-board-marker);
+  -webkit-text-stroke: .35px currentColor;
+  overflow-wrap: anywhere;
+}
+.bb-match-queue .queue-mode-copy { color: var(--bb-board-ink); }
+.bb-match-queue .queue-mode-status {
+  border: 1px solid #b1c3da;
+  border-radius: 4px;
+  background: #eef4fa;
+  color: #234d80;
+}
+.bb-match-queue .playoff-condition-picker,
+.bb-match-queue .queue-challenge-box .challenge-row {
+  border: 1px solid #b1c3da;
+  background: #f4f7fa;
+}
+.bb-match-queue .playoff-condition-picker label,
+.bb-match-queue .queue-challenge-box::before {
+  color: var(--bb-marker-red);
+  font: 400 1.2rem/1.12 var(--bb-board-marker);
+  letter-spacing: 0;
+}
+.bb-match-queue .queue-challenge-box { border-width: 1px 0 0; }
+.bb-match-queue .challenge-row { flex-wrap: wrap; }
+.bb-match-queue .challenge-row :is(input, select) {
+  border: 1px solid #a7b8cb;
+  background: #fff;
+  color: var(--bb-score-ink);
+  min-width: 0;
+  max-width: 100%;
+}
+.bb-match-queue .challenge-row input::placeholder { color: #465568; opacity: 1; }
+#start-screen .bb-match-queue #start-btn {
+  background: var(--bb-marker-blue);
+  border: 1px solid var(--bb-marker-blue);
+  border-radius: 4px;
+  box-shadow: none;
+  color: #fff;
+}
+.bb-match-queue :is(button.secondary, .back-btn) {
+  padding-inline: .63rem;
+  border: 1px solid #a7b8cb;
+  border-radius: 4px;
+  background: #f2f6fb;
+  box-shadow: none;
+  color: #193c67;
+  white-space: normal;
+}
+.bb-match-queue :is(button.secondary, .back-btn):hover { background: #e1ebf7; }
+
+@media (min-width: 1200px) {
+  body[data-offline-preview="true"][data-sport="baseball"] #game-screen .bb-playfield { --bb-controls-column: 17.5rem; }
+}
+
+@media (min-width: 901px) and (min-height: 820px) {
+  .bb-playfield #card-stack .bb-player-card .bb-card-header { min-height: 4.15rem; }
+  .bb-playfield #card-stack .bb-player-card :is(.bb-awards h4, .bb-season-count) { font-size: .92rem; }
+  .bb-playfield #card-stack .bb-player-card .bb-awards li { font-size: .86rem; }
+  .bb-playfield #card-stack .bb-player-card .bb-season-count b { font-size: 1.26rem; }
+  .bb-playfield #card-stack .bb-player-card .bb-career-stats dt { font-size: .77rem; }
+  .bb-playfield #card-stack .bb-player-card .bb-career-stats dd { font-size: 1.02rem; }
+  .bb-playfield #card-stack .bb-player-card :is(.bb-card-teams img, .bb-card-teams .bb-team-monogram) {
+    width: 43px;
+    height: 43px;
+  }
+}
+
+@media (min-width: 901px) and (max-height: 1100px) {
+  .bb-playfield #card-stack .bb-player-card .bb-photo-frame {
+    width: min(100%, clamp(7.3rem, 46dvh - 14.85rem - var(--bb-portrait-offset, 0rem), 19rem));
+  }
+  .bb-playfield #card-stack .bb-player-card .bb-career-stats > div {
+    display: flex;
+    justify-content: center;
+    align-items: baseline;
+    flex-wrap: wrap;
+    gap: 0 .24rem;
+    padding-block: var(--bb-stat-padding, .18rem);
+  }
+}
+
+@media (min-width: 901px) and (max-height: 820px) {
+  .bb-playfield #card-stack .bb-player-card .bb-card-photo-field { --bb-photo-min-height: 7.5rem; }
+  .bb-playfield #card-stack .bb-player-card .bb-card-teams :is(img, .bb-team-monogram) { width: 31px; height: 31px; }
+}
+
+@media (min-width: 901px) {
+  .bb-playfield #card-stack .bb-player-card:has(.bb-card-teams[data-multi-row], .bb-awards li:nth-child(7)) :is(.bb-card-photo-field, .bb-stat-panel) {
+    --bb-portrait-offset: 1.9rem;
+    --bb-stat-padding: .12rem;
+  }
+}
+
+@container (max-width: 27.5rem) {
+  .bb-playfield #card-stack .bb-player-card .bb-career-years { font-size: .8rem; }
+  .bb-playfield #card-stack .bb-player-card .bb-position { min-width: 2.3rem; font-size: 1.18rem; }
+  .bb-playfield #card-stack .bb-player-card .bb-card-bio img { width: 21px; height: 14px; flex-basis: 21px; }
+}
+
+@media (max-width: 660px) {
+  body[data-offline-preview="true"][data-sport="baseball"] header {
+    flex-wrap: wrap;
+    gap: .25rem .5rem;
+  }
+  body[data-offline-preview="true"][data-sport="baseball"] .header-controls {
+    flex-wrap: wrap;
+  }
+  body[data-offline-preview="true"][data-sport="baseball"] .game-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  body[data-offline-preview="true"][data-sport="baseball"] .game-main {
+    min-width: 0;
+  }
+  .bb-card-header h3 { font-size: 2.05rem; }
+  .bb-seed-label { font-size: .62rem; }
+  .bb-card-photo-field { --bb-photo-min-height: 9rem; padding: .36rem; gap: .25rem; }
+  .bb-awards { padding: .3rem; }
+  .bb-awards li, .bb-card-bio { font-size: .68rem; }
+  .bb-career-stats > div { padding-inline: .26rem; }
+  #fr-card-stack.bb-film-cards { grid-template-columns: minmax(0, 1fr); }
+}
+
+@media (max-width: 350px) {
+  .bb-career-stats { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .bb-career-stats > div:nth-child(5) { border-top: 1px solid #a4abb5; }
+}
+
+@container (max-width: 309px) {
+  .bb-player-card .bb-card-header::after { width: 2.65rem; height: 2.65rem; }
+  .bb-card-bio { gap: .18rem; }
+  .bb-bio-career { gap: .16rem; }
+  .bb-photo-frame:has(.bb-season-count) { padding-right: .75rem; }
+  .bb-season-count { font-size: .63rem; }
+  .bb-card-teams { padding-inline: .38rem; }
+  .bb-card-teams ul { gap: .2rem; }
+  .bb-team-years { font-size: .64rem; }
+  .bb-team-predecessor { font-size: .81rem; }
+  .bb-seed-full { display: none; }
+  .bb-seed-split { display: inline; }
+}
